@@ -4,6 +4,7 @@ import {
   readBackup, requireText, stable, validDate, validateDefaults, validateInvoice,
   type Backup, type Defaults, type Invoice, type InvoiceFields, type Receipt,
 } from './documents';
+import { isTauri } from './host';
 
 interface DocumentDB extends DBSchema {
   invoices: { key: string; value: Invoice; indexes: { number: string } };
@@ -29,6 +30,7 @@ export interface DocumentStorage {
 
 /** Opens the storage backend for the current host: SQLite inside Tauri, IndexedDB in browsers. */
 export async function openStorage(): Promise<DocumentStorage> {
+  if (isTauri()) return (await import('./sqlite')).SqliteStore.open();
   return DocumentStore.open();
 }
 

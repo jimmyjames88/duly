@@ -33,6 +33,7 @@ const backupOpen = ref(false);
 const defaultsError = ref('');
 const backupError = ref('');
 const storageStatus = ref('Opening local database...');
+const persistenceManaged = ref(false);
 const logoFile = useTemplateRef<HTMLInputElement>('logoFile');
 const backupFile = useTemplateRef<HTMLInputElement>('backupFile');
 let store: DocumentStorage | undefined;
@@ -65,7 +66,7 @@ const history = computed(() => data.value.invoices
 const saveStatus = computed(() => saveState.value === 'saving' ? 'Saving...' :
   saveState.value === 'failed' ? 'Save failed. Your edits are still here; correct the error and retry.' :
   dirty.value ? 'Unsaved changes. Save before downloading or recording a payment.' :
-  selected.value ? 'Saved locally in this browser.' : 'Unsaved draft. Fill in the details and save.');
+  selected.value ? (persistenceManaged.value ? 'Saved on this device.' : 'Saved locally in this browser.') : 'Unsaved draft. Fill in the details and save.');
 
 watch(draft, () => {
   if (saveState.value === 'failed') saveState.value = 'normal';
@@ -268,6 +269,12 @@ function restoreBackup(mode: 'merge' | 'replace'): void {
   });
 }
 async function persistenceStatus(): Promise<void> {
+  const label = store?.persistenceLabel?.();
+  if (label) {
+    persistenceManaged.value = true;
+    storageStatus.value = label;
+    return;
+  }
   if (!navigator.storage?.persisted) {
     storageStatus.value = 'Persistent-storage status is not supported here. Back up regularly.';
     return;
@@ -329,10 +336,10 @@ onUnmounted(() => {
       <div class="sidebar-tools">
         <button id="open-defaults" :disabled="disabled" @click="openDefaults">Business defaults</button>
         <button id="open-backup" :disabled="disabled" @click="openBackup">Backup &amp; restore</button>
-        <button id="request-persistence" :disabled="disabled" @click="requestPersistence">Protect local storage</button>
+        <button v-if="!persistenceManaged" id="request-persistence" :disabled="disabled" @click="requestPersistence">Protect local storage</button>
       </div>
       <p id="storage-status" class="muted">{{ storageStatus }}</p>
-      <div class="storage-warning" role="note" aria-label="Browser storage warning">
+      <div v-if="!persistenceManaged" class="storage-warning" role="note" aria-label="Browser storage warning">
         <span class="storage-warning-icon" aria-hidden="true">!</span>
         <p>Stored on this browser only. Download backups regularly; browser storage is not a permanent archive.</p>
       </div>
