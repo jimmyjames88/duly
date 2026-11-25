@@ -1,0 +1,92 @@
+import { describe, expect, it } from 'vitest';
+import {
+  balance, calculate, initialDefaults, mergeBackups, newInvoice, paymentCents, readBackup, validDate,
+} from './documents';
+import { sampleBackup, sampleInvoice, sampleLogo } from './test-fixtures';
+
+describe('invoice calculations', () => {
+  it('rounds each fractional line half up, then tax on the rounded subtotal', () => {
+    expect(calculate([
+      { description: 'First', quantity: '0.5', price: '0.01' },
+      { description: 'Second', quantity: '1', price: '0.005' },
+    ], '25')).toEqual({ lines: [1, 1], subtotal: 2, tax: 1, total: 3 });
+    expect(calculate(sampleInvoice().items, '0').total).toBe(10000);
+  });
+
+  it('handles partial payments and overpayment credit without clamping', () => {
+    expect(balance(sampleInvoice(), [{ amount: 4000 }])).toBe(7300);
+    expect(balance(sampleInvoice(), [{ amount: 12000 }])).toBe(-700);
+  });
+
+  it('preserves sub-cent precision for large valid line extensions near a rounding boundary', () => {
+    const totals = calculate([
+      { description: 'High precision', quantity: '19999.999999', price: '5000.000001' },
+    ], '0');
+    expect(totals.total).toBe(10000000001);
+  });
+
+  it('rejects invalid, excessive, or overly precise amounts', () => {
+    for (const amount of ['-1', '0', '1.001', 'NaN', '10000000000']) {
+      expect(() => paymentCents(amount)).toThrow();
+    }
+    expect(paymentCents('12.34')).toBe(1234);
+    expect(() => calculate([{ description: 'Huge', quantity: '999999999999', price: '100' }], '0')).toThrow();
+    expect(() => calculate(sampleInvoice().items, '101')).toThrow();
+    expect(() => validDate('2026-02-30', 'Date')).toThrow();
+    expect(validDate('2024-02-29', 'Date')).toBe('2024-02-29');
+  });
+});
+
+describe('backup validation and merge', () => {
+  it('reads legacy defaults and merges older backups without inventing a defaults conflict', () => {
+    const legacy = { ...sampleBackup(), defaults: { from: '', taxRate: '0' } };
+    const restored = readBackup(legacy);
+    expect(restored.defaults).toEqual(initialDefaults);
+    expect(mergeBackups(sampleBackup(), restored).invoices).toEqual(legacy.invoices);
+    expect(restored.invoices[0]).not.toHaveProperty('logo');
+  });
+
+  it('copies multiline defaults and branding into new invoices and preserves them in backups', () => {
+    const defaults = {
+      ...initialDefaults, paymentMethod: 'Interac\nPayment instructions', memo: 'Thank you\nAdditional note',
+      logo: sampleLogo(),
+    };
+    const invoice = newInvoice(defaults);
+    expect(invoice.paymentMethod).toBe(defaults.paymentMethod);
+    expect(invoice.memo).toBe(defaults.memo);
+    expect(invoice.logo).toEqual(defaults.logo);
+    expect(invoice.logo).not.toBe(defaults.logo);
+    const backup = sampleBackup();
+    backup.defaults = defaults;
+    backup.invoices[0] = { ...sampleInvoice(), ...invoice, number: 'INV-1', billTo: 'Client', from: 'Business',
+      items: sampleInvoice().items };
+    expect(readBackup(JSON.parse(JSON.stringify(backup)))).toEqual(backup);
+    const badLogo = { ...backup, defaults: { ...defaults, logo: { ...defaults.logo, width: 99 } } };
+    expect(() => readBackup(badLogo)).toThrow('invalid PNG dimensions');
+    expect(() => readBackup({ ...backup, defaults: { ...defaults, logo: {
+      ...defaults.logo, data: 'https://example.com/logo.png',
+    } } })).toThrow('Stored logo');
+  });
+
+  it('adds new IDs, skips identical records, and rejects collisions', () => {
+    const local = sampleBackup();
+    const incoming = sampleBackup();
+    incoming.invoices.push(sampleInvoice('INV-2', 'invoice-2'));
+    expect(mergeBackups(local, incoming).invoices).toHaveLength(2);
+    incoming.invoices[0]!.memo = 'Changed';
+    expect(() => mergeBackups(local, incoming)).toThrow('ID conflict');
+    incoming.invoices = [sampleInvoice('INV-1', 'different-id')];
+    expect(() => mergeBackups(local, incoming)).toThrow('numbers must be unique');
+    incoming.defaults.taxRate = '5';
+    expect(() => mergeBackups(local, incoming)).toThrow('defaults conflict');
+    expect(local.invoices).toHaveLength(1);
+  });
+
+  it('rejects malformed documents and unsupported schemas', () => {
+    expect(() => readBackup({ ...sampleBackup(), version: 2 })).toThrow('version');
+    expect(() => readBackup({ ...sampleBackup(), invoices: [{}] })).toThrow();
+    const backup = sampleBackup();
+    backup.invoices.push(sampleInvoice(' INV-1 ', 'another-id'));
+    expect(() => readBackup(backup)).toThrow('numbers must be unique');
+  });
+});
