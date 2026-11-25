@@ -11,6 +11,31 @@ interface DocumentDB extends DBSchema {
   settings: { key: string; value: Defaults };
 }
 
+/** Backend-agnostic contract for persisting invoices, receipts, and defaults. */
+export interface DocumentStorage {
+  close(): void;
+  all(): Promise<Backup>;
+  save(fields: InvoiceFields, id?: string, expectedUpdatedAt?: string): Promise<Invoice>;
+  createReceipt(invoice: Invoice, fields: {
+    number: string; date: string; amount: string; method: string;
+  }): Promise<Receipt>;
+  deleteInvoice(id: string): Promise<void>;
+  deleteReceipt(id: string): Promise<void>;
+  saveDefaults(defaults: Defaults): Promise<void>;
+  restore(backup: unknown, mode: 'merge' | 'replace', expectedLocal?: string): Promise<void>;
+  /** Human-readable persistence description, or undefined to use browser persistence messaging. */
+  persistenceLabel?(): string;
+}
+
+export function isTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+/** Opens the storage backend for the current host: SQLite inside Tauri, IndexedDB in browsers. */
+export async function openStorage(): Promise<DocumentStorage> {
+  return DocumentStore.open();
+}
+
 async function failTransaction(tx: { abort(): void; done: Promise<void> }, error: unknown): Promise<never> {
   try { tx.abort(); }
   catch (abortError) {
@@ -21,7 +46,7 @@ async function failTransaction(tx: { abort(): void; done: Promise<void> }, error
   throw error;
 }
 
-export class DocumentStore {
+export class DocumentStore implements DocumentStorage {
   private constructor(private db: IDBPDatabase<DocumentDB>) {}
 
   static async open(name = 'invoice-maker'): Promise<DocumentStore> {

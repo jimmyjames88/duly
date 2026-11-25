@@ -9,7 +9,7 @@ import {
 } from './lib/documents';
 import { uploadLogo } from './lib/logos';
 import { calculatePreview } from './lib/preview';
-import { DocumentStore } from './lib/storage';
+import { openStorage, type DocumentStorage } from './lib/storage';
 
 const data = shallowRef<Backup>({
   version: 1, invoices: [], receipts: [], defaults: { ...initialDefaults },
@@ -34,7 +34,7 @@ const backupError = ref('');
 const storageStatus = ref('Opening local database...');
 const logoFile = useTemplateRef<HTMLInputElement>('logoFile');
 const backupFile = useTemplateRef<HTMLInputElement>('backupFile');
-let store: DocumentStore | undefined;
+let store: DocumentStorage | undefined;
 
 const dirty = computed(() => stable(draft.value) !== baseline.value);
 const paymentDirty = computed(() => stable(payment.value) !== paymentBaseline.value);
@@ -70,7 +70,7 @@ watch(draft, () => {
   if (saveState.value === 'failed') saveState.value = 'normal';
 }, { deep: true, flush: 'sync' });
 
-function database(): DocumentStore {
+function database(): DocumentStorage {
   if (!store) throw new Error('The local database is not available. Reload and try again.');
   return store;
 }
@@ -302,7 +302,7 @@ onMounted(() => {
     if (!window.isSecureContext || !crypto.randomUUID) {
       throw new Error('Open this app over HTTPS or localhost in a modern browser to use local document storage.');
     }
-    store = await DocumentStore.open();
+    store = await openStorage();
     data.value = await store.all();
     ready.value = true;
     openInvoice();
