@@ -27,10 +27,6 @@ export interface DocumentStorage {
   persistenceLabel?(): string;
 }
 
-export function isTauri(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
 /** Opens the storage backend for the current host: SQLite inside Tauri, IndexedDB in browsers. */
 export async function openStorage(): Promise<DocumentStorage> {
   return DocumentStore.open();

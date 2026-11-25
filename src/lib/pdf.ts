@@ -1,6 +1,8 @@
 import { jsPDF } from 'jspdf';
 import { autoTable } from 'jspdf-autotable';
 import { calculate, money, type Invoice, type Receipt } from './documents';
+import { PDF_FILE, saveFile } from './download';
+import { isTauri } from './host';
 import { readLogo } from './logos';
 
 export interface FontData { regular: string; bold: string }
@@ -188,10 +190,17 @@ export function createPDF(invoice: Invoice, fonts: FontData, receipt?: Receipt):
   return doc;
 }
 
-export async function downloadInvoice(invoice: Invoice): Promise<void> {
-  await createPDF(invoice, await loadFonts()).save(safeFilename('invoice', invoice.number), { returnPromise: true });
+/** Delivers a finished PDF to the user; returns false when a native save dialog is cancelled. */
+async function deliver(doc: jsPDF, filename: string): Promise<boolean> {
+  if (isTauri()) return saveFile(doc.output('arraybuffer'), filename, PDF_FILE);
+  await doc.save(filename, { returnPromise: true });
+  return true;
 }
 
-export async function downloadReceipt(receipt: Receipt): Promise<void> {
-  await createPDF(receipt.snapshot, await loadFonts(), receipt).save(safeFilename('receipt', receipt.number), { returnPromise: true });
+export async function downloadInvoice(invoice: Invoice): Promise<boolean> {
+  return deliver(createPDF(invoice, await loadFonts()), safeFilename('invoice', invoice.number));
+}
+
+export async function downloadReceipt(receipt: Receipt): Promise<boolean> {
+  return deliver(createPDF(receipt.snapshot, await loadFonts(), receipt), safeFilename('receipt', receipt.number));
 }

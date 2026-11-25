@@ -7,6 +7,7 @@ import {
   balance, calculate, initialDefaults, money, newInvoice, readBackup, stable, today,
   type Backup, type Defaults, type Invoice, type InvoiceFields, type Receipt,
 } from './lib/documents';
+import { JSON_FILE, saveFile } from './lib/download';
 import { uploadLogo } from './lib/logos';
 import { calculatePreview } from './lib/preview';
 import { openStorage, type DocumentStorage } from './lib/storage';
@@ -149,8 +150,8 @@ function downloadInvoice(): void {
     if (!current || current.updatedAt !== saved.updatedAt) {
       throw new Error('This invoice changed in another tab. Select it again from the list before downloading.');
     }
-    await (await import('./lib/pdf')).downloadInvoice(current);
-    message('Invoice PDF download requested.');
+    await (await import('./lib/pdf')).downloadInvoice(current) ?
+      message('Invoice PDF download requested.') : message('Invoice PDF export cancelled.');
   });
 }
 function deleteInvoice(): void {
@@ -178,8 +179,8 @@ function downloadReceipt(id: string): void {
   void run(async () => {
     const receipt = (await database().all()).receipts.find((record) => record.id === id);
     if (!receipt) throw new Error('That receipt was removed. Reload the invoice.');
-    await (await import('./lib/pdf')).downloadReceipt(receipt);
-    message('Receipt PDF download requested.');
+    await (await import('./lib/pdf')).downloadReceipt(receipt) ?
+      message('Receipt PDF download requested.') : message('Receipt PDF export cancelled.');
   });
 }
 function deleteReceipt(receipt: Receipt): void {
@@ -218,16 +219,9 @@ function removeLogo(): void {
 function logoError(): void {
   showError('The stored logo could not be displayed. Upload a valid PNG or JPEG in Business defaults.');
 }
-function downloadBackup(backup: Backup, prefix = 'invoice-maker-backup'): void {
-  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `${prefix}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+function downloadBackup(backup: Backup, prefix = 'invoice-maker-backup'): Promise<boolean> {
+  const bytes = new TextEncoder().encode(JSON.stringify(backup, null, 2));
+  return saveFile(bytes, `${prefix}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`, JSON_FILE);
 }
 function openBackup(): void {
   message('');
@@ -236,8 +230,9 @@ function openBackup(): void {
 }
 function exportBackup(): void {
   void run(async () => {
-    downloadBackup(await database().all());
-    message('Backup download requested. Keep the downloaded file somewhere secure.');
+    message(await downloadBackup(await database().all()) ?
+      'Backup download requested. Keep the downloaded file somewhere secure.' :
+      'Backup export cancelled.');
   });
 }
 function changeBackup(): void {
@@ -258,7 +253,9 @@ function restoreBackup(mode: 'merge' | 'replace'): void {
     let expectedLocal: string | undefined;
     if (mode === 'replace') {
       const before = await database().all();
-      downloadBackup(before, 'invoice-maker-pre-restore');
+      if (!await downloadBackup(before, 'invoice-maker-pre-restore')) {
+        throw new Error('The pre-restore backup was cancelled. Nothing was replaced.');
+      }
       if (!confirm('A pre-restore backup download was requested. Confirm that you have saved that file before continuing.\n\nReplace ALL local invoices, receipts, and defaults with this backup?')) return;
       expectedLocal = stable(before);
     }
