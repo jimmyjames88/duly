@@ -198,7 +198,7 @@ test('saved invoices, partial payments, credit, snapshots, errors, and real PDF 
 
   const invoicePDF = await download(page, '#invoice-pdf');
   expect(invoicePDF.name).toBe('invoice-INV-EDITED.pdf');
-  expect(await pdfText(invoicePDF.bytes)).toContain('Grand total: $113.00 CAD');
+  expect(await pdfText(invoicePDF.bytes)).toMatch(/Grand total:\s+\$113\.00 CAD/);
   const receiptPDF = await download(page, 'button[aria-label="Download receipt REC-1 PDF"]');
   const receiptText = await pdfText(receiptPDF.bytes);
   expect(receiptText).toContain('Invoice reference: INV-1');
