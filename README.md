@@ -1,10 +1,16 @@
-# Invoice Maker
+# Duly
+
+Duly uses the supplied logo in the app header and its mascot for the favicon
+and platform icons. Regenerate icons with `npx tauri icon public/duly-icon.png`.
+The existing application identifier and storage names are retained so updates
+continue to access saved invoices. Business logos on documents are independent
+of Duly's app branding.
 
 A single-user invoice and payment receipt app built with Vue 3, TypeScript,
 and Vite, which also ships as a Tauri 2 desktop/mobile app.
 No login, backend, cloud sync, analytics, or automatic payment detection.
-Document data stays on your device; PDF generation uses bundled libraries and
-fonts, not a remote service.
+Document data stays on your device. Invoices and receipts print from the same
+HTML used in the preview; the print dialog can save a PDF where supported.
 
 ## Start the app
 
@@ -13,8 +19,9 @@ npm install
 npm run dev
 ```
 
-Open **http://127.0.0.1:5174** in a modern browser. Serve the app over HTTPS or
-localhost, rather than opening its files directly.
+Open **http://127.0.0.1:5174** in a browser that supports Tailwind CSS v4:
+Chrome/Chromium 111+, Safari 16.4+, or Firefox 128+. Serve the app over HTTPS
+or localhost, rather than opening its files directly.
 
 Stop the development server with Ctrl+C. `npm run preview` serves a production
 build on the same local URL after `npm run build`. The port is fixed so an
@@ -31,22 +38,28 @@ profile requires exporting and restoring a backup.
 The same frontend runs inside a Tauri 2 shell. Inside Tauri, records are stored
 in a **SQLite database** in the per-user app data directory (via Rust commands
 in [src-tauri/src/storage.rs](src-tauri/src/storage.rs)) instead of IndexedDB,
-and PDF/backup exports use native save dialogs. On first launch, an empty
+and JSON backups use a native save dialog. Printing and PDF destinations depend
+on the platform's webview and print dialog. On first launch, an empty
 database automatically imports any records the embedded webview previously
 stored in IndexedDB. The plain browser build keeps using IndexedDB; both
 backends implement the same `DocumentStorage` interface and share all
 validation logic.
 
 ```sh
-npm run tauri dev     # desktop window against the Vite dev server
-npm run tauri build   # release executable + MSI/NSIS installers
+npm run tauri dev                       # desktop window against the Vite dev server
+npm run tauri build -- --bundles nsis    # Windows NSIS setup executable only
 ```
 
 Requires a Rust toolchain (stable MSVC on Windows) and the
-[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Rust storage
-tests run with `cargo test` inside `src-tauri`.
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). The Windows
+app needs an up-to-date Microsoft Edge WebView2 Runtime (Chromium 111 or newer
+for Tailwind v4). Find the setup executable under `src-tauri/target/release/bundle/nsis`.
+Rust storage tests run with `cargo test` inside `src-tauri`.
 
 ### Android
+
+Android packaging and device verification are on hold. The following notes
+are retained for future use.
 
 Requires JDK 17, the Android SDK with platform-tools/platform/build-tools/NDK,
 the `JAVA_HOME`, `ANDROID_HOME`, and `NDK_HOME` environment variables, and the
@@ -72,14 +85,18 @@ cd src-tauri\gen\android
 
 iOS requires macOS and is not set up yet. Release APK/AAB signing is not
 configured; debug builds use the Android debug keystore.
+The Android app's WebView cannot open a print dialog from the preview. To
+print Android app records, export a JSON backup and import it into Duly in a
+browser that supports printing.
 
 ### Transfer data from the original Astro app
 
 In the original app, open **Backup & restore** and **Download JSON backup**.
 In this Vue app, upload that file through **Backup & restore**, then choose
-**Merge** or **Replace all records**. The version-1 JSON format is unchanged:
-invoices, receipts, historical snapshots, defaults, and logos transfer together.
-Both apps can import each other's backups.
+**Merge** or **Replace all records**. Version-1 backups from the original app
+still import, including invoices, receipts, historical snapshots, defaults, and
+logos. Backups containing expense rows require a version of Duly that supports
+expenses.
 
 The original project is independent and unchanged. A different localhost port
 is a different origin, so this app cannot automatically read the original app's
@@ -90,26 +107,41 @@ IndexedDB records. Keep the original export until you have verified the import.
 [App.vue](src/App.vue) owns reactive drafts, saved records, dialogs, and async
 workflows. [InvoiceEditor.vue](src/components/InvoiceEditor.vue) uses `v-model`
 and `defineModel` for two-way form binding; computed state drives totals, dirty
-status, search results, balances, and [InvoicePreview.vue](src/components/InvoicePreview.vue).
+status, search results, balances, and [DocumentPreview.vue](src/components/DocumentPreview.vue),
+which renders both the live preview and the printable document.
 [AppDialog.vue](src/components/AppDialog.vue) binds dialog visibility to Vue
 state while retaining native focus trapping and Escape handling.
 
+Tailwind CSS v4 compiles through the Vite plugin. Keep shared tokens and the
+US Letter `@page` setup in [app.css](src/styles/app.css); put screen and print
+utilities in Vue templates. Reuse [UiButton.vue](src/components/UiButton.vue),
+[UiTextField.vue](src/components/UiTextField.vue), and
+[UiTextarea.vue](src/components/UiTextarea.vue) for native-backed controls.
+[PanelHeading.vue](src/components/PanelHeading.vue) and
+[DocumentTotals.vue](src/components/DocumentTotals.vue) share repeated
+presentation without taking over application state.
+
 The framework-independent modules in [src/lib](src/lib) retain the original
-calculation, transactional storage, logo, and PDF behavior. Saved records use
+calculation, transactional storage, and logo behavior. Saved records use
 shallow reactive containers; editable models are copied to plain snapshots at
 IndexedDB boundaries so Vue proxies are never persisted.
 
 ## Invoices and receipts
 
 1. Enter an invoice number, dates, multiline From/Bill to details, and line
-   items. Add a subtotal tax percentage, optional payment method, and memo.
-2. **Save invoice** explicitly. Unsaved changes are marked, and PDF export and
+   items. Use **Add expense** to enter a description, subtotal, and the actual
+   expense tax (enter `0` if none); the row total is calculated for you. The
+   invoice tax rate applies only to regular items. Add optional payment
+   instructions and a memo.
+2. **Save invoice** explicitly. Unsaved changes are marked, and printing and
    payment recording are disabled until the invoice is saved.
-3. **Download PDF** creates a selectable-text, CAD, US Letter document. Long
-   content wraps and paginates; table headings repeat on subsequent pages.
+3. **Print invoice** opens the print dialog for the US Letter document. Choose
+   **Save as PDF** (or your platform's PDF printer) for a digital copy. Turn off
+   browser headers and footers in the dialog if you don't want them. Long
+   content paginates with repeating table headings.
 4. For a saved invoice, manually enter a receipt number, payment date, positive
-   amount received, and payment method, then **Record payment**. Download its
-   PDF from the receipt history.
+   amount received, and payment method, then **Record payment**. Select
+   **Preview receipt** in the receipt history, then **Print receipt**.
 
 Invoice numbers and receipt numbers are manually entered, trimmed, and unique
 within each type (case-sensitive). Internal immutable IDs associate receipts
@@ -118,12 +150,12 @@ with invoices, so changing a displayed invoice number does not break that link.
 Partial payments and multiple receipts are supported. Current balance is the
 latest invoice total minus its saved payments; overpayment is shown as credit.
 Editing an invoice can change the current balance, but **never changes existing
-receipt snapshots**. Receipt PDFs preserve the invoice details and payment-time
+receipt snapshots**. Printed receipts preserve the invoice details and payment-time
 balance recorded when that payment was saved.
 
 Receipts cannot be edited. Correct a mistake through confirmed deletion and
-creation of a new receipt. Deletion does not invalidate previously downloaded
-PDFs. Invoices cannot be deleted while linked receipts exist. This is a simple
+creation of a new receipt. Deletion does not change existing printed or saved
+copies. Invoices cannot be deleted while linked receipts exist. This is a simple
 document tool, not a tamper-proof accounting ledger or a tax-compliance system.
 
 **Business defaults** remembers From details, a default tax rate, multiline
@@ -133,7 +165,7 @@ Existing invoices and receipt snapshots are not rewritten when defaults change.
 Upload a PNG or JPEG logo (up to 2 MB) in Business defaults, then **Save defaults**.
 The app preserves its aspect ratio, resizes it to at most 1024 pixels per side,
 and stores it locally as PNG (up to 512 KB). The logo appears at the top right, opposite the title,
-in the invoice preview and invoice/receipt PDFs. **Remove logo** followed by
+in invoice and receipt previews and on printed copies. **Remove logo** followed by
 **Save defaults** removes it from future invoices, not existing documents.
 Logos are included in JSON backups and immutable receipt snapshots. Older
 backups without branding or the new defaults fields remain supported.
@@ -147,10 +179,13 @@ defaults.
 - CAD only, stored as integer cents after decimal-safe calculation.
 - Positive fractional quantities and nonnegative unit prices support up to six
   decimal places. Each line extension is rounded half up to cents.
-- Rounded line totals are summed. One subtotal tax rate (0–100%) is applied and
-  rounded half up to cents, then added to the subtotal.
+- The invoice subtotal adds rounded regular line amounts and expense subtotals.
+  The invoice tax rate (0–100%) applies only to the regular item subtotal and is
+  rounded half up to cents. Entered expense tax is added separately, never
+  taxed again. Expense subtotals and taxes are nonnegative and allow up to two
+  decimal places.
 - Payments require at most two decimal places and must be at least one cent.
-- Up to 500 line items; text fields are limited to 10,000 characters.
+- Up to 500 line items, including expenses; text fields are limited to 10,000 characters.
   Monetary totals and total payments are bounded to CAD 1,000,000,000.
 - Dates are calendar dates without timezone conversion. Due date cannot precede
   invoice date.
@@ -175,23 +210,17 @@ Upload a version-1 backup (maximum 25 MB). All records, dates, amounts, numbers,
 snapshot totals, and invoice links are validated before any writes.
 
 - **Merge:** add new records and skip identical ones. Any conflicting ID,
-  displayed number, or saved defaults blocks the entire merge; nothing changes.
+  or displayed number blocks the entire merge; nothing changes.
 - **Replace all records:** request a pre-restore JSON backup download, confirm
   that you have saved it, then confirm replacement. Replacement is atomic and
   rejects concurrent changes made after the pre-restore snapshot.
+- If business defaults differ, compare the two sets and choose **Keep current
+  defaults** or **Use backup defaults** before merging or replacing records.
+  The choice applies to future invoices, not saved invoices or receipt snapshots.
 
 Save errors retain your draft. Stale invoice writes are rejected; reselect the
 invoice from the list to reload its saved version (confirming any discarded
 edits). Other open tabs do not automatically update their displayed records.
-
-## PDF font
-
-Lato Regular and Bold are bundled in `public/fonts` under the
-[SIL Open Font License](public/fonts/OFL.txt), sourced from
-[Google Fonts](https://github.com/google/fonts/tree/main/ofl/lato).
-They support common accented Canadian names and addresses. The exporter checks
-glyph coverage and reports unsupported characters, such as emoji, rather than
-silently rendering missing text. No third-party runtime font request is made.
 
 ## Validation
 
@@ -212,19 +241,18 @@ npm run test:e2e
 These tests use an installed Microsoft Edge browser and isolated profiles.
 `TEST_BASE_URL` overrides the server URL; `TEST_BROWSER_CHANNEL` can select
 another installed Playwright browser channel, such as `chrome`. Tests cover
-actual PDF file downloads and parsed content, local persistence, partial
+the print actions and parsed browser-generated PDFs, local persistence, partial
 payments/credit, receipt snapshots/corrections, atomic backup workflows, and
 responsive layout. Stop the development server when finished.
 They also cover Vue-bound row removal and live totals, reverted draft edits,
 failed-save draft retention, native dialog reopening after Escape, and importing
 original version-1 backups with legacy defaults.
 
-Unit tests additionally inspect multipage Letter PDFs, accented selectable
-text, cent rounding, invalid data, uniqueness, stale writes, and transaction
-failures.
+Unit tests cover cent rounding, invalid data, uniqueness, stale writes, and
+transaction failures.
 
 ## First-version boundaries
 
-One PDF layout; no discounts, standalone receipts, cloud storage, login,
+One document layout; no discounts, standalone receipts, cloud storage, login,
 or payment integration. An offline-reopening service worker/installable PWA and
 hosting setup are not included.

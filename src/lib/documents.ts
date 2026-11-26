@@ -3,11 +3,21 @@ import { readLogo, type Logo } from './logos';
 
 const ExactDecimal = Decimal.clone({ precision: 40 });
 
-export interface LineItem {
+interface StandardItem {
+  kind?: never;
   description: string;
   quantity: string;
   price: string;
 }
+
+export interface ExpenseItem {
+  kind: 'expense';
+  description: string;
+  subtotal: string;
+  tax: string;
+}
+
+export type LineItem = StandardItem | ExpenseItem;
 
 export interface InvoiceFields {
   number: string;
@@ -56,6 +66,8 @@ export interface Defaults {
   logo?: Logo;
 }
 
+export type DefaultsSource = 'local' | 'backup';
+
 export interface Backup {
   version: 1;
   invoices: Invoice[];
@@ -88,9 +100,10 @@ export function validDate(value: unknown, label: string): string {
   return date;
 }
 
-function decimal(value: unknown, label: string, positive = false): Decimal {
-  if (typeof value !== 'string' || !/^\d{1,12}(?:\.\d{1,6})?$/.test(value)) {
-    throw new Error(`${label} must be a nonnegative decimal with at most six decimal places.`);
+function decimal(value: unknown, label: string, positive = false, precision: 2 | 6 = 6): Decimal {
+  const pattern = precision === 2 ? /^\d{1,12}(?:\.\d{1,2})?$/ : /^\d{1,12}(?:\.\d{1,6})?$/;
+  if (typeof value !== 'string' || !pattern.test(value)) {
+    throw new Error(`${label} must be a nonnegative decimal with at most ${precision === 2 ? 'two' : 'six'} decimal places.`);
   }
   const result = new ExactDecimal(value);
   if (positive && result.isZero()) throw new Error(`${label} must be greater than zero.`);
@@ -119,15 +132,29 @@ export function calculate(items: LineItem[], taxRate: string): Totals {
   if (!Array.isArray(items) || items.length < 1 || items.length > 500) {
     throw new Error('An invoice needs between 1 and 500 line items.');
   }
+  let itemSubtotal = 0;
+  let expenseSubtotal = 0;
+  let expenseTax = 0;
   const lines = items.map((item) => {
+    if (item.kind === 'expense') {
+      requireText(item.description, 'Expense description');
+      const subtotal = cents(decimal(item.subtotal, 'Expense subtotal', false, 2));
+      const tax = cents(decimal(item.tax, 'Expense tax', false, 2));
+      expenseSubtotal += subtotal;
+      expenseTax += tax;
+      return checkedCents(subtotal + tax, 'Expense total');
+    }
     requireText(item.description, 'Item description');
-    return cents(decimal(item.quantity, 'Quantity', true).times(decimal(item.price, 'Unit price')));
+    const subtotal = cents(decimal(item.quantity, 'Quantity', true).times(decimal(item.price, 'Unit price')));
+    itemSubtotal += subtotal;
+    return subtotal;
   });
-  const subtotal = checkedCents(lines.reduce((sum, value) => sum + value, 0), 'Subtotal');
+  const subtotal = checkedCents(itemSubtotal + expenseSubtotal, 'Subtotal');
   const rate = decimal(taxRate, 'Tax rate');
   if (rate.gt(100)) throw new Error('Tax rate cannot exceed 100%.');
-  const tax = checkedCents(new ExactDecimal(subtotal).times(rate).div(100)
-    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber(), 'Tax');
+  const itemTax = new ExactDecimal(itemSubtotal).times(rate).div(100)
+    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
+  const tax = checkedCents(itemTax + expenseTax, 'Tax');
   return { lines, subtotal, tax, total: checkedCents(subtotal + tax, 'Grand total') };
 }
 
@@ -198,6 +225,15 @@ function readInvoice(value: unknown): Invoice {
     ...(input.logo === undefined ? {} : { logo: readLogo(input.logo) }),
     items: input.items.map((value) => {
       const item = object(value, 'Line item');
+      if (item.kind === 'expense') {
+        return {
+          kind: 'expense',
+          description: requireText(item.description, 'Expense description'),
+          subtotal: requireText(item.subtotal, 'Expense subtotal'),
+          tax: requireText(item.tax, 'Expense tax'),
+        };
+      }
+      if (item.kind !== undefined) throw new Error('Unsupported line item type.');
       return {
         description: requireText(item.description, 'Description'),
         quantity: requireText(item.quantity, 'Quantity'),
@@ -281,7 +317,7 @@ export function stable(value: unknown): string {
   return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stable(record[key])}`).join(',')}}`;
 }
 
-export function mergeBackups(local: Backup, incoming: Backup): Backup {
+export function mergeBackups(local: Backup, incoming: Backup, defaultsSource?: DefaultsSource): Backup {
   local = readBackup(local);
   incoming = readBackup(incoming);
   function merge<T extends { id: string; number: string }>(existing: T[], additions: T[], label: string): T[] {
@@ -295,11 +331,11 @@ export function mergeBackups(local: Backup, incoming: Backup): Backup {
     }
     return [...records.values()];
   }
-  if (stable(local.defaults) !== stable(incoming.defaults)) {
-    throw new Error('Saved defaults conflict. Nothing was imported; Replace is available.');
+  if (!defaultsSource && stable(local.defaults) !== stable(incoming.defaults)) {
+    throw new Error('Saved defaults conflict. Choose which defaults to use before importing.');
   }
   return readBackup({
-    version: 1, defaults: local.defaults,
+    version: 1, defaults: defaultsSource === 'backup' ? incoming.defaults : local.defaults,
     invoices: merge(local.invoices, incoming.invoices, 'Invoice'),
     receipts: merge(local.receipts, incoming.receipts, 'Receipt'),
   });

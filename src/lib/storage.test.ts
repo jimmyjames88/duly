@@ -108,4 +108,19 @@ describe('transactional document storage', () => {
     tampered.receipts[0] = { ...backup.receipts[0]!, invoiceId: 'missing' };
     expect(() => readBackup(tampered)).toThrow('different invoice');
   });
+
+  it('applies the selected defaults atomically and rejects stale choices', async () => {
+    const backup = sampleBackup();
+    backup.defaults.from = 'Backup business';
+    const before = await store.all();
+    await store.saveDefaults({ ...initialDefaults, from: 'Updated locally' });
+    const local = await store.all();
+    await expect(store.restore(backup, 'merge', undefined, { expected: before.defaults, source: 'backup' }))
+      .rejects.toThrow('Local defaults changed');
+    expect(await store.all()).toEqual(local);
+    await store.restore(backup, 'merge', undefined, { expected: local.defaults, source: 'backup' });
+    expect(await store.all()).toEqual(backup);
+    await store.restore(before, 'replace', stable(backup), { expected: backup.defaults, source: 'local' });
+    expect(await store.all()).toEqual({ ...before, defaults: backup.defaults });
+  });
 });

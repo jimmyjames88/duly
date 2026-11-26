@@ -1,17 +1,20 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
-  balance, calculate, initialDefaults, mergeBackups, numberKey, paidTotal, paymentCents,
+  balance, calculate, initialDefaults, numberKey, paidTotal, paymentCents,
   readBackup, requireText, stable, validDate, validateDefaults, validateInvoice,
   type Backup, type Defaults, type Invoice, type InvoiceFields, type Receipt,
 } from './documents';
-import type { DocumentStorage } from './storage';
-import { DocumentStore } from './storage';
+import { DocumentStore, prepareRestore, type DocumentStorage, type RestoreDefaults } from './storage';
 
 interface StoredBackup {
   version: 1;
   invoices: Invoice[];
   receipts: Receipt[];
   defaults: unknown;
+}
+
+function normalizeBackup(raw: StoredBackup): Backup {
+  return { ...raw, defaults: validateDefaults(raw.defaults ?? initialDefaults) };
 }
 
 /**
@@ -32,11 +35,7 @@ export class SqliteStore implements DocumentStorage {
   }
 
   async all(): Promise<Backup> {
-    const raw = await invoke<StoredBackup>('storage_all');
-    return {
-      version: 1, invoices: raw.invoices, receipts: raw.receipts,
-      defaults: validateDefaults(raw.defaults ?? initialDefaults),
-    };
+    return normalizeBackup(await invoke<StoredBackup>('storage_all'));
   }
 
   async save(fields: InvoiceFields, id?: string, expectedUpdatedAt?: string): Promise<Invoice> {
@@ -92,17 +91,16 @@ export class SqliteStore implements DocumentStorage {
     await invoke('storage_save_defaults', { defaults: validateDefaults(defaults) });
   }
 
-  async restore(backup: unknown, mode: 'merge' | 'replace', expectedLocal?: string): Promise<void> {
+  async restore(backup: unknown, mode: 'merge' | 'replace', expectedLocal?: string, defaults?: RestoreDefaults): Promise<void> {
     const incoming = readBackup(backup);
-    const local = await this.all();
-    if (mode === 'replace' && stable(local) !== expectedLocal) {
-      throw new Error('Local records changed since the pre-restore backup. Try again.');
-    }
-    const result = mode === 'merge' ? mergeBackups(local, incoming) : incoming;
+    const raw = await invoke<StoredBackup>('storage_all');
+    const local = normalizeBackup(raw);
+    const result = prepareRestore(local, incoming, mode, expectedLocal, defaults);
     await invoke('storage_replace_all', {
       backup: result,
       expectedInvoices: local.invoices.map((invoice) => [invoice.id, invoice.updatedAt]),
       expectedReceipts: local.receipts.map((receipt) => receipt.id),
+      expectedDefaults: raw.defaults,
     });
   }
 }
@@ -123,7 +121,7 @@ async function migrateFromIndexedDB(): Promise<void> {
       const backup = await legacy.all();
       if (backup.invoices.length || backup.receipts.length || stable(backup.defaults) !== stable(initialDefaults)) {
         await invoke('storage_replace_all', {
-          backup: readBackup(backup), expectedInvoices: [], expectedReceipts: [],
+          backup: readBackup(backup), expectedInvoices: [], expectedReceipts: [], expectedDefaults: null,
         });
       }
     } finally { legacy.close(); }

@@ -1,13 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, toRaw, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, toRaw, useTemplateRef, watch } from 'vue';
 import AppDialog from './components/AppDialog.vue';
+import PanelHeading from './components/PanelHeading.vue';
+import UiButton from './components/UiButton.vue';
+import UiTextarea from './components/UiTextarea.vue';
+import UiTextField from './components/UiTextField.vue';
 import InvoiceEditor from './components/InvoiceEditor.vue';
-import InvoicePreview from './components/InvoicePreview.vue';
+import DocumentPreview from './components/DocumentPreview.vue';
 import {
   balance, calculate, initialDefaults, money, newInvoice, readBackup, stable, today,
-  type Backup, type Defaults, type Invoice, type InvoiceFields, type Receipt,
+  type Backup, type Defaults, type DefaultsSource, type Invoice, type InvoiceFields, type Receipt,
 } from './lib/documents';
 import { JSON_FILE, saveFile } from './lib/download';
+import { isTauri } from './lib/host';
 import { uploadLogo } from './lib/logos';
 import { calculatePreview } from './lib/preview';
 import { openStorage, type DocumentStorage } from './lib/storage';
@@ -16,6 +21,7 @@ const data = shallowRef<Backup>({
   version: 1, invoices: [], receipts: [], defaults: { ...initialDefaults },
 });
 const selected = shallowRef<Invoice>();
+const activeReceipt = shallowRef<Receipt>();
 const draft = ref<InvoiceFields>(newInvoice(initialDefaults));
 const baseline = ref(stable(draft.value));
 const defaultsDraft = ref<Defaults>({ ...initialDefaults });
@@ -23,6 +29,8 @@ const payment = ref({ number: '', date: today(), amount: '', method: '' });
 const paymentBaseline = ref(stable(payment.value));
 const search = ref('');
 const incoming = shallowRef<Backup>();
+const uploadedAgainst = shallowRef<Defaults>();
+const defaultsSource = ref<DefaultsSource>();
 const busy = ref(false);
 const ready = ref(false);
 const saveState = ref<'normal' | 'saving' | 'failed'>('normal');
@@ -36,13 +44,21 @@ const storageStatus = ref('Opening local database...');
 const persistenceManaged = ref(false);
 const logoFile = useTemplateRef<HTMLInputElement>('logoFile');
 const backupFile = useTemplateRef<HTMLInputElement>('backupFile');
+const fileInput = 'my-[.7rem] w-full rounded-md border border-field bg-white px-3 py-[.65rem] text-ink focus:outline-3 focus:outline-offset-2 focus:outline-focus file:[all:revert]';
+const eyebrow = 'text-eyebrow font-bold tracking-[.14em] text-muted uppercase';
 let store: DocumentStorage | undefined;
 
 const dirty = computed(() => stable(draft.value) !== baseline.value);
 const paymentDirty = computed(() => stable(payment.value) !== paymentBaseline.value);
 const disabled = computed(() => busy.value || !ready.value);
-const canDownload = computed(() => !disabled.value && !!selected.value && !dirty.value && saveState.value !== 'failed');
+const invoicePrintable = computed(() => ready.value && !!selected.value && !dirty.value && saveState.value === 'normal');
 const preview = computed(() => calculatePreview(draft.value));
+const defaultsConflict = computed(() => !!incoming.value && !!uploadedAgainst.value &&
+  stable(incoming.value.defaults) !== stable(uploadedAgainst.value));
+const defaultsOptions = computed(() => [
+  { source: 'local', label: 'Keep current defaults', values: uploadedAgainst.value },
+  { source: 'backup', label: 'Use backup defaults', values: incoming.value?.defaults },
+] as const);
 const selectedReceipts = computed(() => data.value.receipts
   .filter((receipt) => receipt.invoiceId === selected.value?.id)
   .sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
@@ -51,7 +67,7 @@ const balanceBadge = computed(() => {
   const current = data.value.invoices.find((invoice) => invoice.id === selected.value?.id);
   if (!current) throw new Error('The selected invoice no longer exists. Reload before continuing.');
   const outstanding = balance(current, selectedReceipts.value);
-  return `${outstanding < 0 ? 'Credit' : 'Balance'}: ${money(Math.abs(outstanding))} CAD`;
+  return `${outstanding < 0 ? 'Credit' : 'Balance'}: ${money(Math.abs(outstanding))}`;
 });
 const history = computed(() => data.value.invoices
   .filter((invoice) => `${invoice.number} ${invoice.billTo}`.toLocaleLowerCase().includes(search.value.toLocaleLowerCase()))
@@ -60,15 +76,16 @@ const history = computed(() => data.value.invoices
     const outstanding = balance(invoice, data.value.receipts.filter((receipt) => receipt.invoiceId === invoice.id));
     return {
       invoice,
-      summary: `${money(calculate(invoice.items, invoice.taxRate).total)} CAD | ${outstanding < 0 ? 'Credit' : 'Balance'} ${money(Math.abs(outstanding))}`,
+      summary: `${money(calculate(invoice.items, invoice.taxRate).total)} | ${outstanding < 0 ? 'Credit' : 'Balance'} ${money(Math.abs(outstanding))}`,
     };
   }));
 const saveStatus = computed(() => saveState.value === 'saving' ? 'Saving...' :
   saveState.value === 'failed' ? 'Save failed. Your edits are still here; correct the error and retry.' :
-  dirty.value ? 'Unsaved changes. Save before downloading or recording a payment.' :
+  dirty.value ? 'Unsaved changes. Save before printing or recording a payment.' :
   selected.value ? (persistenceManaged.value ? 'Saved on this device.' : 'Saved locally in this browser.') : 'Unsaved draft. Fill in the details and save.');
 
 watch(draft, () => {
+  activeReceipt.value = undefined;
   if (saveState.value === 'failed') saveState.value = 'normal';
 }, { deep: true, flush: 'sync' });
 
@@ -143,16 +160,26 @@ function saveInvoice(): void {
     message('Invoice saved locally.');
   }, true);
 }
-function downloadInvoice(): void {
+async function printPreview(): Promise<void> {
+  if (isTauri() && /Android/i.test(navigator.userAgent)) {
+    throw new Error('Printing is not available in the Android app. Transfer a JSON backup to Duly in a browser to print.');
+  }
+  if (typeof window.print !== 'function') throw new Error('Printing is not available in this browser or webview.');
+  await nextTick();
+  const logo = document.querySelector<HTMLImageElement>('#preview-logo');
+  if (logo) await logo.decode();
+  window.print();
+}
+function printInvoice(): void {
   void run(async () => {
     const saved = selected.value;
-    if (!saved || dirty.value) throw new Error('Save invoice changes before downloading.');
+    if (!saved || !invoicePrintable.value) throw new Error('Save invoice changes before printing.');
     const current = (await database().all()).invoices.find((invoice) => invoice.id === saved.id);
-    if (!current || current.updatedAt !== saved.updatedAt) {
-      throw new Error('This invoice changed in another tab. Select it again from the list before downloading.');
+    if (!current || stable(current) !== stable(saved)) {
+      throw new Error('This invoice changed in another tab. Select it again from the list before printing.');
     }
-    await (await import('./lib/pdf')).downloadInvoice(current) ?
-      message('Invoice PDF download requested.') : message('Invoice PDF export cancelled.');
+    activeReceipt.value = undefined;
+    await printPreview();
   });
 }
 function deleteInvoice(): void {
@@ -176,20 +203,29 @@ function recordPayment(): void {
     message('Payment recorded. Its receipt snapshot is saved.');
   });
 }
-function downloadReceipt(id: string): void {
+async function showReceipt(receipt?: Receipt): Promise<void> {
+  activeReceipt.value = receipt;
+  await nextTick();
+  document.getElementById('preview-heading')?.focus();
+}
+function printReceipt(): void {
   void run(async () => {
-    const receipt = (await database().all()).receipts.find((record) => record.id === id);
-    if (!receipt) throw new Error('That receipt was removed. Reload the invoice.');
-    await (await import('./lib/pdf')).downloadReceipt(receipt) ?
-      message('Receipt PDF download requested.') : message('Receipt PDF export cancelled.');
+    const receipt = activeReceipt.value;
+    if (!receipt) throw new Error('Open a receipt preview before printing.');
+    const current = (await database().all()).receipts.find((record) => record.id === receipt.id);
+    if (!current || stable(current) !== stable(receipt)) {
+      throw new Error('This receipt changed or was removed. Select the invoice again before printing.');
+    }
+    await printPreview();
   });
 }
 function deleteReceipt(receipt: Receipt): void {
-  if (!confirm(`Delete receipt ${receipt.number}? This changes the current balance but does not invalidate downloaded PDFs. Create a new receipt to correct a payment.`)) return;
+  if (!confirm(`Delete receipt ${receipt.number}? This changes the current balance but not existing copies. Create a new receipt to correct a payment.`)) return;
   void run(async () => {
     await database().deleteReceipt(receipt.id);
+    if (activeReceipt.value?.id === receipt.id) activeReceipt.value = undefined;
     await refresh();
-    message('Receipt deleted. Previously downloaded PDFs are unchanged.');
+    message('Receipt deleted. Existing copies are unchanged.');
   });
 }
 function openDefaults(): void {
@@ -227,6 +263,7 @@ function downloadBackup(backup: Backup, prefix = 'invoice-maker-backup'): Promis
 function openBackup(): void {
   message('');
   backupError.value = '';
+  clearBackupUpload();
   backupOpen.value = true;
 }
 function exportBackup(): void {
@@ -236,18 +273,31 @@ function exportBackup(): void {
       'Backup export cancelled.');
   });
 }
+function clearBackupUpload(): void {
+  incoming.value = undefined;
+  uploadedAgainst.value = undefined;
+  defaultsSource.value = undefined;
+  if (backupFile.value) backupFile.value.value = '';
+}
 function changeBackup(): void {
   const file = backupFile.value?.files?.[0];
   incoming.value = undefined;
+  uploadedAgainst.value = undefined;
+  defaultsSource.value = undefined;
   if (!file) return;
   void run(async () => {
     if (file.size > 25 * 1024 * 1024) throw new Error('Backup is too large. The maximum is 25 MB.');
-    incoming.value = readBackup(JSON.parse(await file.text()));
+    const backup = readBackup(JSON.parse(await file.text()));
+    uploadedAgainst.value = (await database().all()).defaults;
+    incoming.value = backup;
   });
 }
 function restoreBackup(mode: 'merge' | 'replace'): void {
   const backup = incoming.value;
-  if (!backup) { showError('Upload a valid JSON backup before restoring.'); return; }
+  const expected = uploadedAgainst.value;
+  const source = defaultsSource.value;
+  if (!backup || !expected) { showError('Upload a valid JSON backup before restoring.'); return; }
+  if (defaultsConflict.value && !source) { showError('Choose which defaults to use before importing.'); return; }
   if (!discardEdits()) return;
   if (mode === 'merge' && !confirm('Merge this backup? Conflicts will cancel the entire import.')) return;
   void run(async () => {
@@ -257,10 +307,11 @@ function restoreBackup(mode: 'merge' | 'replace'): void {
       if (!await downloadBackup(before, 'invoice-maker-pre-restore')) {
         throw new Error('The pre-restore backup was cancelled. Nothing was replaced.');
       }
-      if (!confirm('A pre-restore backup download was requested. Confirm that you have saved that file before continuing.\n\nReplace ALL local invoices, receipts, and defaults with this backup?')) return;
+      const defaultsAction = source === 'local' ? 'Keep your current business defaults.' : 'Use the business defaults from the backup.';
+      if (!confirm(`A pre-restore backup download was requested. Confirm that you have saved that file before continuing.\n\nReplace ALL local invoices and receipts with this backup? ${defaultsAction}`)) return;
       expectedLocal = stable(before);
     }
-    await database().restore(backup, mode, expectedLocal);
+    await database().restore(backup, mode, expectedLocal, { expected, source });
     selected.value = undefined;
     await refresh();
     openInvoice();
@@ -321,114 +372,136 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app">
-    <aside class="sidebar">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">IM</span> Invoice Maker</div>
-      <div class="sidebar-heading"><span class="eyebrow">Your invoices</span><span id="invoice-count" class="count">{{ data.invoices.length }}</span></div>
-      <label>Search invoices<input id="search" v-model="search" type="search" placeholder="Number or client" /></label>
-      <div id="history" class="history" aria-label="Saved invoices">
-        <button v-for="entry in history" :key="entry.invoice.id" type="button" :class="{ active: entry.invoice.id === selected?.id }"
+  <div class="grid min-h-screen grid-cols-[265px_minmax(0,1fr)] [@media_screen_and_(max-width:700px)]:grid-cols-1 print:block print:min-h-0">
+    <aside class="border-r border-line bg-[#eeeee7] px-5 py-7 [@media_screen_and_(max-width:700px)]:border-r-0 [@media_screen_and_(max-width:700px)]:border-b [@media_screen_and_(max-width:700px)]:p-[18px] print:hidden">
+      <div class="mb-[34px] [@media_screen_and_(max-width:700px)]:mb-[18px]"><img class="h-auto w-full max-w-[225px]" src="/duly-logo.png" alt="Duly" /></div>
+      <div class="mb-3 flex items-center justify-between"><span :class="eyebrow">Your invoices</span><span id="invoice-count" class="rounded-[5px] bg-[#dce3d5] px-[7px] py-[3px] text-[.75rem]">{{ data.invoices.length }}</span></div>
+      <UiTextField id="search" v-model="search" label="Search invoices" type="search" placeholder="Number or client" />
+      <div id="history" class="mt-[15px] mb-7 grid max-h-[55vh] gap-[7px] overflow-auto [@media_screen_and_(max-width:700px)]:mb-[15px] [@media_screen_and_(max-width:700px)]:max-h-[180px]" aria-label="Saved invoices">
+        <UiButton v-for="entry in history" :key="entry.invoice.id" variant="history" class="grid gap-[5px] wrap-anywhere"
           :aria-pressed="entry.invoice.id === selected?.id" :disabled="disabled" @click="selectInvoice(entry.invoice.id)">
-          <strong>{{ entry.invoice.number }}</strong><small>{{ entry.invoice.billTo.split('\n')[0] }}</small><small>{{ entry.summary }}</small>
-        </button>
-        <p v-if="!history.length" class="hint">{{ data.invoices.length ? 'No matching invoices.' : 'Your saved invoices will appear here.' }}</p>
+          <strong>{{ entry.invoice.number }}</strong><small class="font-normal text-muted">{{ entry.invoice.billTo.split('\n')[0] }}</small><small class="font-normal text-muted">{{ entry.summary }}</small>
+        </UiButton>
+        <p v-if="!history.length" class="mb-4 text-copy leading-normal text-muted">{{ data.invoices.length ? 'No matching invoices.' : 'Your saved invoices will appear here.' }}</p>
       </div>
-      <div class="sidebar-tools">
-        <button id="open-defaults" :disabled="disabled" @click="openDefaults">Business defaults</button>
-        <button id="open-backup" :disabled="disabled" @click="openBackup">Backup &amp; restore</button>
-        <button v-if="!persistenceManaged" id="request-persistence" :disabled="disabled" @click="requestPersistence">Protect local storage</button>
+      <div class="grid gap-2 border-t border-[#d6ddcf] pt-5 [@media_screen_and_(max-width:700px)]:grid-cols-2">
+        <UiButton id="open-defaults" variant="plain" :disabled="disabled" @click="openDefaults">Business defaults</UiButton>
+        <UiButton id="open-backup" variant="plain" :disabled="disabled" @click="openBackup">Backup &amp; restore</UiButton>
+        <UiButton v-if="!persistenceManaged" id="request-persistence" variant="plain" :disabled="disabled" @click="requestPersistence">Protect local storage</UiButton>
       </div>
-      <p id="storage-status" class="muted">{{ storageStatus }}</p>
-      <div v-if="!persistenceManaged" class="storage-warning" role="note" aria-label="Browser storage warning">
-        <span class="storage-warning-icon" aria-hidden="true">!</span>
-        <p>Stored on this browser only. Download backups regularly; browser storage is not a permanent archive.</p>
+      <p id="storage-status" class="mt-3.5 mb-4 text-[.75rem] leading-normal text-muted">{{ storageStatus }}</p>
+      <div v-if="!persistenceManaged" class="grid grid-cols-[20px_minmax(0,1fr)] gap-2.5 rounded-lg border border-[#e4c779] bg-[#fff4d8] p-3 text-[#76551a]" role="note" aria-label="Browser storage warning">
+        <span class="grid size-5 place-items-center rounded-full bg-[#edcb76] font-bold" aria-hidden="true">!</span>
+        <p class="text-copy leading-normal">Stored on this browser only. Download backups regularly; browser storage is not a permanent archive.</p>
       </div>
     </aside>
-    <main>
-      <header class="topbar">
-        <div><p class="eyebrow">Simple paperwork, kept local</p><h1>Your invoice workspace</h1><p class="muted">Create invoices. Record payments. Download PDFs.</p></div>
-        <button id="new-invoice" :disabled="disabled" @click="selectInvoice()">+ New invoice</button>
+    <main class="w-full max-w-[1560px] px-9 py-[30px] [@media_screen_and_(max-width:1150px)]:px-5 [@media_screen_and_(max-width:1150px)]:py-[25px] [@media_screen_and_(max-width:700px)]:px-3.5 [@media_screen_and_(max-width:700px)]:py-[22px] print:w-auto print:max-w-none print:p-0">
+      <header class="mb-[22px] flex items-center justify-between gap-3 print:hidden">
+        <div><p :class="eyebrow" class="leading-normal">Simple paperwork, kept local</p><h1 class="mb-[.3rem] text-[1.55rem] font-bold tracking-[-.04em]">Your invoice workspace</h1><p class="text-copy leading-normal text-muted">Create invoices. Record payments. Print or save as PDF.</p></div>
+        <UiButton id="new-invoice" :disabled="disabled" @click="selectInvoice()">+ New invoice</UiButton>
       </header>
-      <div id="notice" role="status" aria-live="polite" :hidden="!notice" :class="{ error: noticeError }">{{ notice }}</div>
-      <div class="workspace">
-        <div>
+      <div id="notice" role="status" aria-live="polite" :hidden="!notice" class="mb-[18px] rounded-[7px] border px-[15px] py-3 wrap-anywhere print:hidden"
+        :class="noticeError ? 'border-[#e8c8c8] bg-[#fff0ee] text-[#9b2929]' : 'border-[#cbdcca] bg-[#eaf2e5]'">{{ notice }}</div>
+      <div class="grid grid-cols-[minmax(0,1.15fr)_minmax(300px,1fr)] items-start gap-6 [@media_screen_and_(max-width:1150px)]:grid-cols-1 print:block">
+        <div class="print:hidden">
           <InvoiceEditor v-model="draft" :title="selected ? `Invoice ${selected.number}` : 'New invoice'"
-            :disabled="disabled" :can-download="canDownload" :can-delete="!disabled && !!selected"
+            :disabled="disabled" :can-print="invoicePrintable" :can-delete="!disabled && !!selected"
             :has-receipts="!!selectedReceipts.length" :status="saveStatus" :preview="preview"
-            @save="saveInvoice" @download="downloadInvoice" @delete="deleteInvoice" @error="showError" />
-          <section id="receipt-section" class="panel receipt-section" aria-labelledby="receipts-title" :hidden="!selected">
-            <div class="panel-title"><h2 id="receipts-title">Payments &amp; receipts</h2><span id="balance-badge" class="badge">{{ balanceBadge }}</span></div>
-            <p class="hint">Record payments manually. Overpayments appear as credit. Save invoice changes before recording a payment.</p>
+            @save="saveInvoice" @print="printInvoice" @delete="deleteInvoice" @error="showError" />
+          <section id="receipt-section" class="mt-[22px] rounded-xl border border-line bg-white p-6 [@media_screen_and_(max-width:700px)]:px-3.5 [@media_screen_and_(max-width:700px)]:py-[18px]" aria-labelledby="receipts-title" :hidden="!selected">
+            <PanelHeading heading-id="receipts-title" title="Payments &amp; receipts" badge-id="balance-badge" :badge="balanceBadge" />
+            <p class="mb-4 text-copy leading-normal text-muted">Record payments manually. Overpayments appear as credit. Save invoice changes before recording a payment.</p>
             <div id="receipt-history">
-              <p v-if="!selectedReceipts.length" class="hint">No payments recorded yet.</p>
-              <div v-for="receipt in selectedReceipts" :key="receipt.id" class="receipt-card">
+              <p v-if="!selectedReceipts.length" class="mb-4 text-copy leading-normal text-muted">No payments recorded yet.</p>
+              <div v-for="receipt in selectedReceipts" :key="receipt.id" data-receipt-row class="flex justify-between gap-2.5 border-t border-line py-[15px] [@media_screen_and_(max-width:700px)]:flex-col">
                 <div>
-                  <strong>{{ receipt.number }} | {{ money(receipt.amount) }} CAD</strong>
-                  <p class="muted">{{ receipt.date }} | {{ receipt.method }} | Invoice {{ receipt.snapshot.number }}</p>
-                  <p class="hint">{{ receipt.balanceAfter < 0 ? 'Credit' : 'Balance' }} after payment: {{ money(Math.abs(receipt.balanceAfter)) }} CAD</p>
+                  <strong class="wrap-anywhere">{{ receipt.number }} | {{ money(receipt.amount) }}</strong>
+                  <p class="my-1 text-copy leading-normal whitespace-pre-wrap text-muted">{{ receipt.date }} | {{ receipt.method }} | Invoice {{ receipt.snapshot.number }}</p>
+                  <p class="my-1 text-copy leading-normal text-muted">{{ receipt.balanceAfter < 0 ? 'Credit' : 'Balance' }} after payment: {{ money(Math.abs(receipt.balanceAfter)) }}</p>
                 </div>
-                <div class="actions">
-                  <button :aria-label="`Download receipt ${receipt.number} PDF`" :disabled="disabled" @click="downloadReceipt(receipt.id)">PDF</button>
-                  <button class="danger" :aria-label="`Delete receipt ${receipt.number}`" :disabled="disabled" @click="deleteReceipt(receipt)">Delete</button>
+                <div class="flex flex-wrap items-center gap-2">
+                  <UiButton :aria-label="`View receipt ${receipt.number}`" :disabled="disabled" @click="showReceipt(receipt)">View receipt</UiButton>
+                  <UiButton variant="danger" :aria-label="`Delete receipt ${receipt.number}`" :disabled="disabled" @click="deleteReceipt(receipt)">Delete</UiButton>
                 </div>
               </div>
             </div>
-            <form id="receipt-form" class="section" @submit.prevent="recordPayment">
-              <fieldset id="receipt-controls" :disabled="disabled || !selected || dirty">
-                <div class="grid">
-                  <label>Receipt number<input v-model="payment.number" name="receiptNumber" required maxlength="10000" placeholder="REC-001" /></label>
-                  <label>Payment date<input v-model="payment.date" name="paymentDate" type="date" required /></label>
-                  <label>Amount received (CAD)<input v-model="payment.amount" name="amount" inputmode="decimal" required placeholder="0.00" /></label>
-                  <label>Payment method<textarea v-model="payment.method" name="method" required maxlength="10000" placeholder="e.g. Cash&#10;Payment details"></textarea></label>
+            <form id="receipt-form" class="mt-[22px] border-t border-divider pt-5" @submit.prevent="recordPayment">
+              <fieldset id="receipt-controls" class="min-w-0" :disabled="disabled || !selected || dirty">
+                <div class="mb-[18px] grid grid-cols-2 gap-4">
+                  <UiTextField v-model="payment.number" label="Receipt number" name="receiptNumber" required maxlength="10000" placeholder="REC-001" />
+                  <UiTextField v-model="payment.date" label="Payment date" name="paymentDate" type="date" required />
+                  <UiTextField v-model="payment.amount" label="Amount received" name="amount" inputmode="decimal" required placeholder="0.00" />
+                  <UiTextarea v-model="payment.method" label="Payment method" name="method" required maxlength="10000" placeholder="e.g. Cash&#10;Payment details" />
                 </div>
-                <button class="primary" type="submit">Record payment</button>
+                <UiButton variant="primary" type="submit">Record payment</UiButton>
+                <span v-if="disabled || dirty" class="text-copy leading-normal text-muted">Save before printing or recording a payment.</span>
               </fieldset>
             </form>
-            <p class="hint section">Receipts cannot be edited. To correct one, delete it and create a new receipt. Deleting a record does not invalidate previously downloaded PDFs.</p>
+            <p class="mt-[22px] mb-4 border-t border-divider pt-5 text-copy leading-normal text-muted">Receipts cannot be edited. To correct one, delete it and create a new receipt. Deleting a record does not affect existing copies.</p>
           </section>
         </div>
-        <InvoicePreview :draft="draft" :preview="preview" :unsaved="dirty || !selected" @logo-error="logoError" />
+        <DocumentPreview :draft="draft" :preview="preview" :receipt="activeReceipt" :invoice-printable="invoicePrintable"
+          :disabled="disabled" @print-receipt="printReceipt" @show-invoice="showReceipt()" @logo-error="logoError" />
       </div>
     </main>
   </div>
   <AppDialog id="defaults-dialog" v-model:open="defaultsOpen" label="Business defaults">
-    <button type="button" class="close" aria-label="Close defaults" @click="defaultsOpen = false">x</button>
-    <h2>Business defaults</h2>
-    <p class="muted">Used only for new invoices. Existing documents stay unchanged.</p>
+    <UiButton class="float-right" aria-label="Close defaults" @click="defaultsOpen = false">x</UiButton>
+    <h2 class="mb-[.83em] text-[1.1rem] font-bold tracking-[-.02em]">Business defaults</h2>
+    <p class="mb-4 text-[.9rem] leading-normal text-muted">Used only for new invoices. Existing documents stay unchanged.</p>
     <form id="defaults-form" @submit.prevent="saveDefaults">
-      <fieldset id="defaults-controls" :disabled="disabled">
-        <label>Default From<textarea v-model="defaultsDraft.from" name="defaultFrom" maxlength="10000"></textarea></label>
-        <label class="section">Default tax rate (%)<input v-model="defaultsDraft.taxRate" name="defaultTax" inputmode="decimal" required /></label>
-        <label class="section">Default payment method<textarea v-model="defaultsDraft.paymentMethod" name="defaultPaymentMethod" maxlength="10000" placeholder="Payment method and instructions"></textarea></label>
-        <label class="section">Default memo<textarea v-model="defaultsDraft.memo" name="defaultMemo" maxlength="10000" placeholder="A note for your clients"></textarea></label>
-        <div class="section">
-          <label>Business logo<input id="logo-file" ref="logoFile" type="file" accept="image/png,image/jpeg" @change="changeLogo" /></label>
-          <p class="hint">PNG or JPEG, up to 2 MB. Logos are resized to at most 1024 pixels and stored locally as PNG (up to 512 KB). New invoices and their receipts include the logo; existing documents stay unchanged.</p>
-          <img id="defaults-logo" class="document-logo" alt="Business logo preview" :hidden="!defaultsDraft.logo" :src="defaultsDraft.logo?.data" @error="logoError" />
-          <button id="remove-logo" type="button" :disabled="!defaultsDraft.logo" @click="removeLogo">Remove logo</button>
+      <fieldset id="defaults-controls" class="min-w-0" :disabled="disabled">
+        <UiTextarea v-model="defaultsDraft.from" label="Default From" name="defaultFrom" maxlength="10000" />
+        <UiTextField v-model="defaultsDraft.taxRate" label="Default tax rate (%)" label-class="mt-[22px] border-t border-divider pt-5" name="defaultTax" inputmode="decimal" required />
+        <UiTextarea v-model="defaultsDraft.paymentMethod" label="Default payment method" label-class="mt-[22px] border-t border-divider pt-5" name="defaultPaymentMethod" maxlength="10000" placeholder="Payment method and instructions" />
+        <UiTextarea v-model="defaultsDraft.memo" label="Default memo" label-class="mt-[22px] border-t border-divider pt-5" name="defaultMemo" maxlength="10000" placeholder="A note for your clients" />
+        <div class="mt-[22px] border-t border-divider pt-5">
+          <label class="block text-copy font-semibold">Business logo<input id="logo-file" ref="logoFile" :class="fileInput" type="file" accept="image/png,image/jpeg" @change="changeLogo" /></label>
+          <p class="mb-4 text-[.9rem] leading-normal text-muted">PNG or JPEG, up to 2 MB. Logos are resized to at most 1024 pixels and stored locally as PNG (up to 512 KB). New invoices and their receipts include the logo; existing documents stay unchanged.</p>
+          <img id="defaults-logo" class="mb-[18px] block max-h-[85px] max-w-[min(180px,100%)] object-contain object-left" alt="Business logo preview" :hidden="!defaultsDraft.logo" :src="defaultsDraft.logo?.data" @error="logoError" />
+          <UiButton id="remove-logo" :disabled="!defaultsDraft.logo" @click="removeLogo">Remove logo</UiButton>
         </div>
-        <div class="actions"><button type="submit" class="primary">Save defaults</button></div>
+        <div class="mt-[18px] flex flex-wrap gap-2"><UiButton type="submit" variant="primary">Save defaults</UiButton></div>
       </fieldset>
     </form>
-    <p id="defaults-error" class="dialog-message" role="alert">{{ defaultsError }}</p>
+    <p id="defaults-error" class="mb-4 text-[.9rem] leading-normal whitespace-pre-wrap text-[#9b2929]" role="alert">{{ defaultsError }}</p>
   </AppDialog>
   <AppDialog id="backup-dialog" v-model:open="backupOpen" label="Backup and restore">
-    <button type="button" class="close" aria-label="Close backup" @click="backupOpen = false">x</button>
-    <h2>Backup &amp; restore</h2>
-    <p class="muted">JSON backups preserve editable invoices, receipts, and defaults. They contain readable document data: keep them somewhere secure. PDFs alone cannot restore editable records.</p>
-    <button id="export-backup" :disabled="disabled" @click="exportBackup">Download JSON backup</button>
-    <div class="section">
-      <label>Upload a JSON backup<input id="backup-file" ref="backupFile" type="file" accept=".json,application/json" :disabled="disabled" @change="changeBackup" /></label>
-      <p class="hint">Up to 25 MB. The entire file is validated before any records change.</p>
+    <UiButton class="float-right" aria-label="Close backup" @click="backupOpen = false">x</UiButton>
+    <h2 class="mb-[.83em] text-[1.1rem] font-bold tracking-[-.02em]">Backup &amp; restore</h2>
+    <p class="mb-4 text-[.9rem] leading-normal text-muted">JSON backups preserve editable invoices, receipts, and defaults. They contain readable document data: keep them somewhere secure. PDFs alone cannot restore editable records.</p>
+    <UiButton id="export-backup" :disabled="disabled" @click="exportBackup">Download JSON backup</UiButton>
+    <div class="mt-[22px] border-t border-divider pt-5">
+      <label class="block text-copy font-semibold">Upload a JSON backup<input id="backup-file" ref="backupFile" :class="fileInput" type="file" accept=".json,application/json" :disabled="disabled" @change="changeBackup" /></label>
+      <p class="mb-4 text-[.9rem] leading-normal text-muted">Up to 25 MB. The entire file is validated before any records change.</p>
       <div id="restore-options" :hidden="!incoming">
-        <p id="backup-summary">{{ incoming ? `${incoming.invoices.length} invoices and ${incoming.receipts.length} receipts, plus business defaults.` : '' }}</p>
-        <p class="hint">Merge adds new records and skips identical ones. Any ID, number, or defaults conflict blocks the entire merge. Replace removes all current records after a pre-restore backup and confirmation.</p>
-        <div class="actions">
-          <button id="merge-backup" :disabled="disabled || !incoming" @click="restoreBackup('merge')">Merge</button>
-          <button id="replace-backup" class="danger" :disabled="disabled || !incoming" @click="restoreBackup('replace')">Replace all records</button>
+        <p id="backup-summary" class="mb-4 text-[.9rem] leading-normal">{{ incoming ? `${incoming.invoices.length} invoices and ${incoming.receipts.length} receipts, plus business defaults.` : '' }}</p>
+        <p class="mb-4 text-[.9rem] leading-normal text-muted">Merge adds new records and skips identical ones. ID or number conflicts block the entire merge. Replace removes all current invoices and receipts after a pre-restore backup and confirmation.</p>
+        <fieldset v-if="defaultsConflict" class="min-w-0" :disabled="disabled">
+         <legend class="mb-2 text-copy font-semibold">Business defaults differ. Which defaults should be used?</legend>
+         <div class="grid gap-2 sm:grid-cols-2">
+           <label v-for="option in defaultsOptions" :key="option.source" class="min-w-0 cursor-pointer rounded-md border border-line p-3 text-copy">
+             <span class="flex items-start gap-2 font-semibold">
+               <input v-model="defaultsSource" type="radio" name="restore-defaults" :value="option.source" :aria-labelledby="`restore-defaults-${option.source}`" class="mt-0.5 shrink-0 accent-accent" />
+               <span :id="`restore-defaults-${option.source}`">{{ option.label }}</span>
+             </span>
+             <span v-if="option.values" class="mt-2 block space-y-1 whitespace-pre-wrap wrap-anywhere text-muted">
+               <span class="block">From: {{ option.values.from || 'Not set' }}</span>
+               <span class="block">Tax rate: {{ option.values.taxRate }}%</span>
+               <span class="block">Payment method: {{ option.values.paymentMethod || 'Not set' }}</span>
+               <span class="block">Memo: {{ option.values.memo || 'Not set' }}</span>
+               <span v-if="option.values.logo" class="block">Logo: <img :src="option.values.logo.data" :alt="`${option.label} logo`" class="mt-1 max-h-14 max-w-full object-contain" @error="logoError" /></span>
+               <span v-else class="block">Logo: Not set</span>
+             </span>
+           </label>
+         </div>
+        </fieldset>
+        <div class="mt-[18px] flex flex-wrap gap-2">
+          <UiButton id="merge-backup" :disabled="disabled || !incoming || (defaultsConflict && !defaultsSource)" @click="restoreBackup('merge')">Merge</UiButton>
+          <UiButton id="replace-backup" variant="danger" :disabled="disabled || !incoming || (defaultsConflict && !defaultsSource)" @click="restoreBackup('replace')">Replace all records</UiButton>
         </div>
       </div>
     </div>
-    <p id="backup-error" class="dialog-message" role="alert">{{ backupError }}</p>
+    <p id="backup-error" class="mb-4 text-[.9rem] leading-normal whitespace-pre-wrap text-[#9b2929]" role="alert">{{ backupError }}</p>
   </AppDialog>
 </template>

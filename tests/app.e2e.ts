@@ -38,16 +38,38 @@ async function download(page: Page, selector: string): Promise<{ name: string; b
   return result;
 }
 
-async function pdfText(bytes: Buffer): Promise<string> {
+async function printDocument(page: Page, button: string, number: string): Promise<Buffer> {
+  // Headless Chromium renders the print CSS via page.pdf(), not an OS dialog.
+  await page.evaluate(() => {
+    delete document.body.dataset.printed;
+    window.print = () => {
+      document.body.dataset.printed = document.querySelector('[data-printable="true"] #preview-number')?.textContent ?? '';
+    };
+  });
+  await page.getByRole('button', { name: button, exact: true }).click();
+  await expect(page.locator('body')).toHaveAttribute('data-printed', number);
+  return page.pdf({ preferCSSPageSize: true });
+}
+
+async function pdfPages(bytes: Buffer): Promise<string[]> {
   const loading = getDocument({ data: new Uint8Array(bytes) });
   const pdf = await loading.promise;
   try {
-    const page = await pdf.getPage(1);
-    const viewport = page.getViewport({ scale: 1 });
-    expect(viewport.width).toBeCloseTo(612);
-    expect(viewport.height).toBeCloseTo(792);
-    const content = await page.getTextContent();
-    return content.items.map((item) => 'str' in item ? item.str : '').join(' ');
+    const pages = [];
+    for (let index = 1; index <= pdf.numPages; index++) {
+      const page = await pdf.getPage(index);
+      const viewport = page.getViewport({ scale: 1 });
+      expect(viewport.width).toBeCloseTo(612);
+      expect(viewport.height).toBeCloseTo(792);
+      const content = await page.getTextContent();
+      if (index === 1) {
+        const title = content.items.find((item) => 'str' in item && /^(INVOICE|PAYMENT RECEIPT)$/.test(item.str));
+        if (!title || !('transform' in title)) throw new Error('The printable document title is missing.');
+        expect(Math.abs(title.transform[4] - 43.2)).toBeLessThan(1);
+      }
+      pages.push(content.items.map((item) => 'str' in item ? item.str : '').join(' ').replace(/\s+/g, ' '));
+    }
+    return pages;
   } finally { await loading.destroy(); }
 }
 
@@ -81,13 +103,17 @@ test('Vue-bound rows, live totals, reverted edits, and failed-save draft retenti
   await createInvoice(page);
   await page.locator('[name="memo"]').fill('Live bound memo\nSecond line');
   await expect(page.locator('#preview-memo')).toHaveText('Live bound memo\nSecond line');
-  await expect(page.locator('#invoice-pdf')).toBeDisabled();
+  await expect(page.locator('#invoice-print')).toBeDisabled();
+  await page.emulateMedia({ media: 'print' });
+  await expect(page.locator('[data-document]')).toBeHidden();
+  await expect(page.getByText('Save the invoice before printing.')).toBeVisible();
+  await page.emulateMedia({ media: null });
   await page.locator('[name="memo"]').fill('Merci de votre confiance.');
-  await expect(page.locator('#invoice-pdf')).toBeEnabled();
+  await expect(page.locator('#invoice-print')).toBeEnabled();
   await expect(page.locator('#preview-state')).toHaveText('Saved invoice');
 
   await page.locator('#add-item').click();
-  const rows = page.locator('#items .item');
+  const rows = page.locator('[data-item-row]');
   await rows.nth(1).getByRole('textbox', { name: 'Item description', exact: true }).fill('Second item');
   await rows.nth(1).getByRole('textbox', { name: 'Item price', exact: true }).fill('10.005');
   await page.locator('#add-item').click();
@@ -159,14 +185,15 @@ test('imports original version-1 backups with legacy defaults and immutable rece
     buffer: Buffer.from(JSON.stringify(legacy)),
   });
   await expect(page.locator('#restore-options')).toBeVisible();
+  await page.getByRole('radio', { name: 'Use backup defaults' }).check();
   page.on('dialog', (dialog) => dialog.accept());
   await download(page, '#replace-backup');
   await expect(page.locator('#notice')).toContainText('All local records replaced.');
   await page.locator('#history button').click();
   await expect(page.locator('#total')).toHaveText('$113.00');
-  await expect(page.locator('#balance-badge')).toHaveText('Balance: $73.00 CAD');
-  const pdf = await download(page, 'button[aria-label="Download receipt ORIGINAL-REC PDF"]');
-  expect(await pdfText(pdf.bytes)).toContain('Original payment details');
+  await expect(page.locator('#balance-badge')).toHaveText('Balance: $73.00');
+  await page.getByRole('button', { name: 'View receipt ORIGINAL-REC', exact: true }).click();
+  await expect(page.locator('#preview-method')).toContainText('Original payment details');
   await page.locator('#open-backup').click();
   const roundTrip = readBackup(JSON.parse((await download(page, '#export-backup')).bytes.toString()));
   expect(stable(roundTrip)).toBe(stable(readBackup(legacy)));
@@ -178,52 +205,88 @@ test('imports original version-1 backups with legacy defaults and immutable rece
   await expect(page.locator('[name="memo"]')).toHaveValue('');
 });
 
-test('saved invoices, partial payments, credit, snapshots, errors, and real PDF downloads', async ({ page }) => {
+test('prints saved invoices and immutable receipt snapshots without workspace controls', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto('/');
   await createInvoice(page);
   await expect(page.locator('#total')).toHaveText('$113.00');
   await payment(page, 'REC-1', '40');
-  await expect(page.locator('#balance-badge')).toHaveText('Balance: $73.00 CAD');
+  await expect(page.locator('#balance-badge')).toHaveText('Balance: $73.00');
   await page.locator('[name="number"]').fill('INV-EDITED');
   await page.locator('[name="memo"]').fill('Edited after payment');
-  await expect(page.locator('#invoice-pdf')).toBeDisabled();
+  await expect(page.locator('#invoice-print')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Record payment', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Save invoice', exact: true }).click();
   await expect(page.locator('#notice')).toHaveText('Invoice saved locally.');
   await payment(page, 'REC-2', '80');
-  await expect(page.locator('#balance-badge')).toHaveText('Credit: $7.00 CAD');
-  await expect(page.locator('.receipt-card').first()).toContainText('Invoice INV-1');
+  await expect(page.locator('#balance-badge')).toHaveText('Credit: $7.00');
+  await expect(page.locator('[data-receipt-row]').first()).toContainText('Invoice INV-1');
 
-  const invoicePDF = await download(page, '#invoice-pdf');
-  expect(invoicePDF.name).toBe('invoice-INV-EDITED.pdf');
-  expect(await pdfText(invoicePDF.bytes)).toMatch(/Grand total:\s+\$113\.00 CAD/);
-  const receiptPDF = await download(page, 'button[aria-label="Download receipt REC-1 PDF"]');
-  const receiptText = await pdfText(receiptPDF.bytes);
+  await page.getByRole('button', { name: 'View receipt REC-1', exact: true }).click();
+  const [receiptText] = await pdfPages(await printDocument(page, 'Print receipt', 'REC-1'));
   expect(receiptText).toContain('Invoice reference: INV-1');
   expect(receiptText).toContain('Atelier Érable');
-  expect(receiptText).toContain('Amount received: $40.00 CAD');
+  expect(receiptText).toContain('Amount received: $40.00');
+  expect(receiptText).toContain('Balance after this payment: $73.00');
+  expect(receiptText).toContain('Merci de votre confiance.');
   expect(receiptText).not.toContain('INV-EDITED');
-  const creditPDF = await download(page, 'button[aria-label="Download receipt REC-2 PDF"]');
-  expect(await pdfText(creditPDF.bytes)).toContain('Credit after this payment: $7.00 CAD');
+  await page.getByRole('button', { name: 'View receipt REC-2', exact: true }).click();
+  await expect(page.locator('[data-document]')).toContainText('Credit after this payment: $7.00');
+  const [invoiceText] = await pdfPages(await printDocument(page, 'Print invoice', 'INV-EDITED'));
+  expect(invoiceText).toContain('Total $113.00');
+  expect(invoiceText).toContain('Edited after payment');
+  expect(invoiceText).not.toMatch(/Your invoice workspace|Print invoice|Receipt preview|REC-2/);
 
   await page.reload();
   await page.locator('#history button').click();
   await expect(page.locator('#total')).toHaveText('$113.00');
-  await expect(page.locator('.receipt-card')).toHaveCount(2);
+  await expect(page.locator('[data-receipt-row]')).toHaveCount(2);
   await payment(page, 'REC-1', '1');
   await expect(page.locator('#notice')).toHaveText('That receipt number is already in use.');
-  await expect(page.locator('.receipt-card')).toHaveCount(2);
+  await expect(page.locator('[data-receipt-row]')).toHaveCount(2);
   page.on('dialog', (dialog) => dialog.accept());
   await page.locator('#delete-invoice').click();
   await expect(page.locator('#notice')).toHaveText('Remove linked receipts before deleting this invoice.');
   await page.getByRole('button', { name: 'Delete receipt REC-1', exact: true }).click();
-  await expect(page.locator('#balance-badge')).toHaveText('Balance: $33.00 CAD');
+  await expect(page.locator('#balance-badge')).toHaveText('Balance: $33.00');
   await page.getByRole('button', { name: 'Delete receipt REC-2', exact: true }).click();
   await page.locator('#delete-invoice').click();
   await expect(page.locator('#invoice-count')).toHaveText('0');
   expect(errors).toEqual([]);
+});
+
+test('chooses differing business defaults before merging or replacing records', async ({ page }) => {
+  await page.goto('/');
+  await createInvoice(page);
+  const backup = sampleBackup();
+  backup.invoices[0]!.number = 'IMPORTED';
+  backup.defaults = { ...backup.defaults, from: 'Backup business', taxRate: '5' };
+  await page.locator('#open-backup').click();
+  await upload(page, backup);
+  const keep = page.getByRole('radio', { name: 'Keep current defaults' });
+  const useBackup = page.getByRole('radio', { name: 'Use backup defaults' });
+  await expect(page.getByText('From: Backup business')).toBeVisible();
+  await expect(page.locator('#merge-backup')).toBeDisabled();
+  await expect(page.locator('#replace-backup')).toBeDisabled();
+  await keep.check();
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await page.locator('#merge-backup').click();
+  await expect(page.locator('#invoice-count')).toHaveText('1');
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.locator('#merge-backup').click();
+  await expect(page.locator('#invoice-count')).toHaveText('2');
+  await expect(page.locator('[name="from"]')).toHaveValue('');
+
+  await page.locator('#open-backup').click();
+  await upload(page, backup);
+  await expect(keep).not.toBeChecked();
+  await useBackup.check();
+  await download(page, '#replace-backup');
+  await expect(page.locator('#notice')).toContainText('All local records replaced.');
+  await expect(page.locator('#invoice-count')).toHaveText('1');
+  await expect(page.locator('[name="from"]')).toHaveValue('Backup business');
+  await expect(page.locator('[name="taxRate"]')).toHaveValue('5');
 });
 
 test('backup merge/replace round trips, atomic conflicts, defaults, and responsive layout', async ({ page }) => {
@@ -276,14 +339,16 @@ test('backup merge/replace round trips, atomic conflicts, defaults, and responsi
   await page.locator('#new-invoice').click();
   await expect(page.locator('[name="from"]')).toHaveValue('Default business');
   await expect(page.locator('[name="taxRate"]')).toHaveValue('5');
-  for (const width of [390, 701, 1151, 1440]) {
+  for (const width of [390, 700, 701, 1150, 1151, 1449, 1450]) {
     await page.setViewportSize({ width, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    const bounds = await page.locator('#items .item').evaluate((row) => ({
+    const bounds = await page.locator('[data-item-row]').evaluate((row) => ({
       rowRight: row.getBoundingClientRect().right,
       childRight: Math.max(...Array.from(row.children).map((child) => child.getBoundingClientRect().right)),
     }));
     expect(bounds.childRight).toBeLessThanOrEqual(bounds.rowRight + 1);
+    await expect(page.getByRole('region', { name: 'Live preview' })).toHaveCSS('position', width <= 1150 ? 'static' : 'sticky');
+    await expect(page.getByRole('region', { name: 'New invoice' })).toHaveCSS('padding-left', width <= 700 ? '14px' : '24px');
   }
   await page.locator('#history button').click();
   await expect(page.locator('[name="from"]')).toHaveValue('Atelier Érable\nMontréal, QC');
@@ -317,16 +382,16 @@ test('multiline business defaults, logo uploads, historical branding, and logo b
   await expect(page.locator('#preview-logo')).toBeVisible();
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
-    const title = await page.locator('.document-header h2').boundingBox();
+    const title = await page.locator('[data-document] h2').boundingBox();
     const logo = await page.locator('#preview-logo').boundingBox();
     if (!title || !logo) throw new Error('The preview title or logo is missing.');
     expect(logo.x).toBeGreaterThan(title.x + title.width);
     expect(logo.y).toBeCloseTo(title.y, 0);
   }
   await createInvoice(page, 'BRANDED', memo);
-  const invoicePDF = await download(page, '#invoice-pdf');
-  expect(await pdfLogoSize(invoicePDF.bytes)).toEqual({ width: 4, height: 2 });
-  expect(await pdfText(invoicePDF.bytes)).toContain('Use the invoice number as your reference');
+  const invoicePDF = await printDocument(page, 'Print invoice', 'BRANDED');
+  expect(await pdfLogoSize(invoicePDF)).toEqual({ width: 4, height: 2 });
+  expect((await pdfPages(invoicePDF))[0]).toContain('Use the invoice number as your reference');
   await payment(page, 'BRANDED-REC', '40', 'Interac\nPayment confirmed manually');
   await expect(page.locator('#notice')).toContainText('Payment recorded.');
 
@@ -371,7 +436,81 @@ test('multiline business defaults, logo uploads, historical branding, and logo b
   await download(page, '#replace-backup');
   await expect(page.locator('#notice')).toContainText('All local records replaced.');
   await page.locator('#history button').filter({ hasText: 'BRANDED' }).click();
-  const receiptPDF = await download(page, 'button[aria-label="Download receipt BRANDED-REC PDF"]');
-  expect(await pdfLogoSize(receiptPDF.bytes)).toEqual({ width: 4, height: 2 });
-  expect(await pdfText(receiptPDF.bytes)).toContain('Payment confirmed manually');
+  await page.getByRole('button', { name: 'View receipt BRANDED-REC', exact: true }).click();
+  const receiptPDF = await printDocument(page, 'Print receipt', 'BRANDED-REC');
+  expect(await pdfLogoSize(receiptPDF)).toEqual({ width: 4, height: 2 });
+  expect((await pdfPages(receiptPDF))[0]).toContain('Payment confirmed manually');
+});
+
+test('expenses use their entered tax and survive saving, receipt snapshots, printing, and backup restore', async ({ page }) => {
+  await page.goto('/');
+  await createInvoice(page);
+  await page.getByRole('button', { name: '+ Add expense' }).click();
+  const description = page.getByRole('textbox', { name: 'Expense description' });
+  await expect(description).toBeFocused();
+  await description.fill('Client parking');
+  await page.getByRole('textbox', { name: 'Expense subtotal' }).fill('5.00');
+  const expenseTax = page.getByRole('textbox', { name: 'Expense tax' });
+  await expenseTax.fill('0.251');
+  await expect(page.locator('#calculation-error')).toContainText('Expense tax');
+  await expect(page.locator('#preview-total')).toHaveText('--');
+  await expenseTax.fill('0.25');
+  const row = page.getByRole('row').filter({ hasText: 'Client parking' });
+  await expect(row).toContainText('$5.25');
+  await expect(page.locator('#preview-subtotal')).toHaveText('$105.00');
+  await expect(page.locator('#preview-tax')).toHaveText('$13.25');
+  await expect(page.locator('#preview-total')).toHaveText('$118.25');
+  await page.getByRole('button', { name: 'Save invoice', exact: true }).click();
+  await expect(page.locator('#notice')).toHaveText('Invoice saved locally.');
+  await payment(page, 'REC-EXP', '40');
+  await expect(page.locator('#balance-badge')).toHaveText('Balance: $78.25');
+
+  await expenseTax.fill('1.00');
+  await page.getByRole('button', { name: 'Save invoice', exact: true }).click();
+  await expect(page.locator('#notice')).toHaveText('Invoice saved locally.');
+  await page.locator('#open-backup').click();
+  const exported = await download(page, '#export-backup');
+  const backup = readBackup(JSON.parse(exported.bytes.toString()));
+  await upload(page, backup);
+  page.on('dialog', (dialog) => dialog.accept());
+  await download(page, '#replace-backup');
+  await expect(page.locator('#notice')).toContainText('All local records replaced.');
+  await page.locator('#history button').click();
+  await expect(expenseTax).toHaveValue('1.00');
+  await expect(page.locator('#preview-total')).toHaveText('$119.00');
+  await page.getByRole('button', { name: 'View receipt REC-EXP' }).click();
+  await expect(row).toContainText('Tax: 0.25');
+  const [printed] = await pdfPages(await printDocument(page, 'Print receipt', 'REC-EXP'));
+  expect(printed).toContain('Client parking');
+  expect(printed).toContain('Subtotal: 5.00 Tax: 0.25 $5.25');
+  expect(printed).toContain('Balance after this payment: $78.25');
+});
+
+test('long invoices print across Letter pages with repeated table headers and no clipped text', async ({ page }) => {
+  const backup = sampleBackup();
+  const invoice = backup.invoices[0]!;
+  invoice.from += `\n${'Address detail\n'.repeat(65)}End of address`;
+  invoice.items = Array.from({ length: 70 }, (_, index) => ({
+    description: `Service ${index + 1}`, quantity: '1', price: '2',
+  }));
+  invoice.items[25]!.description += `\n${'Long description\n'.repeat(80)}End of long description`;
+  invoice.memo = `Start of memo\n${'Memo detail\n'.repeat(80)}End of memo`;
+  await page.goto('/');
+  await page.locator('#open-backup').click();
+  await upload(page, backup);
+  page.on('dialog', (dialog) => dialog.accept());
+  await download(page, '#replace-backup');
+  await page.locator('#history button').click();
+  const pages = await pdfPages(await printDocument(page, 'Print invoice', invoice.number));
+  expect(pages.length).toBeGreaterThan(2);
+  expect(pages.filter((text) => text.includes('Description Qty Price Total')).length).toBeGreaterThan(1);
+  const text = pages.join(' ');
+  expect(text.match(/Address detail/g)).toHaveLength(65);
+  expect(text).toContain('End of address');
+  expect(text.match(/Long description/g)).toHaveLength(80);
+  expect(text.match(/Memo detail/g)).toHaveLength(80);
+  expect(text).toContain('End of long description');
+  expect(text).toContain('Service 70');
+  expect(text).toContain('Total $158.20');
+  expect(text).toContain('End of memo');
 });

@@ -250,6 +250,7 @@ pub fn replace_all(
   backup: &Value,
   expected_invoices: &[(String, String)],
   expected_receipts: &[String],
+  expected_defaults: &Value,
 ) -> Result<(), String> {
   let invoices = backup
     .get("invoices")
@@ -289,6 +290,9 @@ pub fn replace_all(
   expected_receipts.sort();
   if current_invoices != expected_invoices || current_receipts != expected_receipts {
     return Err("Local records changed since the pre-restore backup. Try again.".to_owned());
+  }
+  if &read_setting(&transaction, "defaults")?.unwrap_or(Value::Null) != expected_defaults {
+    return Err("Local defaults changed while importing. Upload the backup again.".to_owned());
   }
   transaction.execute("DELETE FROM receipts", []).map_err(db_error)?;
   transaction.execute("DELETE FROM invoices", []).map_err(db_error)?;
@@ -393,9 +397,10 @@ pub fn storage_replace_all(
   backup: Value,
   expected_invoices: Vec<(String, String)>,
   expected_receipts: Vec<String>,
+  expected_defaults: Value,
 ) -> Result<(), String> {
   let mut connection = state.lock()?;
-  replace_all(&mut connection, &backup, &expected_invoices, &expected_receipts)
+  replace_all(&mut connection, &backup, &expected_invoices, &expected_receipts, &expected_defaults)
 }
 
 #[cfg(test)]
@@ -489,9 +494,11 @@ mod tests {
       "defaults": { "taxRate": "13" }
     });
     let expected = vec![("a".to_owned(), "t1".to_owned())];
-    let drifted = replace_all(&mut connection, &backup, &expected, &[]);
+    let drifted = replace_all(&mut connection, &backup, &expected, &[], &Value::Null);
     assert_eq!(drifted.unwrap_err(), "Local records changed since the pre-restore backup. Try again.");
-    replace_all(&mut connection, &backup, &expected, &["r1".to_owned()]).unwrap();
+    let stale_defaults = replace_all(&mut connection, &backup, &expected, &["r1".to_owned()], &json!({ "taxRate": "5" }));
+    assert!(stale_defaults.unwrap_err().contains("Local defaults changed"));
+    replace_all(&mut connection, &backup, &expected, &["r1".to_owned()], &Value::Null).unwrap();
     let everything = all(&connection).unwrap();
     assert_eq!(everything["invoices"][0]["number"], "INV-9");
     assert_eq!(everything["receipts"][0]["number"], "REC-9");

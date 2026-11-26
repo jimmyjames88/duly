@@ -14,7 +14,7 @@ watch(open, (value) => {
 </script>
 
 <template>
-  <dialog :id="id" ref="dialog" :aria-label="label" @close="open = false">
+  <dialog :id="id" ref="dialog" :aria-label="label" class="m-auto w-[min(580px,94vw)] rounded-xl border border-line bg-white p-7 text-ink backdrop:bg-[#182d3099] print:hidden" @close="open = false">
     <slot />
   </dialog>
 </template>

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   balance, calculate, initialDefaults, mergeBackups, newInvoice, paymentCents, readBackup, validDate,
+  type ExpenseItem,
 } from './documents';
 import { sampleBackup, sampleInvoice, sampleLogo } from './test-fixtures';
+
+const expense: ExpenseItem = { kind: 'expense', description: 'Parking', subtotal: '5.00', tax: '0.25' };
 
 describe('invoice calculations', () => {
   it('rounds each fractional line half up, then tax on the rounded subtotal', () => {
@@ -16,6 +19,20 @@ describe('invoice calculations', () => {
   it('handles partial payments and overpayment credit without clamping', () => {
     expect(balance(sampleInvoice(), [{ amount: 4000 }])).toBe(7300);
     expect(balance(sampleInvoice(), [{ amount: 12000 }])).toBe(-700);
+  });
+
+  it('adds expense tax once, independent of the rate on regular items', () => {
+    expect(calculate([expense], '13')).toEqual({ lines: [525], subtotal: 500, tax: 25, total: 525 });
+    expect(calculate([...sampleInvoice().items, expense], '13')).toEqual({
+      lines: [10000, 525], subtotal: 10500, tax: 1325, total: 11825,
+    });
+    expect(calculate([{ ...expense, tax: '0' }], '100').total).toBe(500);
+  });
+
+  it('rejects negative, sub-cent, and out-of-range expenses', () => {
+    expect(() => calculate([{ ...expense, subtotal: '-5' }], '0')).toThrow('Expense subtotal');
+    expect(() => calculate([{ ...expense, tax: '0.001' }], '0')).toThrow('Expense tax');
+    expect(() => calculate([{ ...expense, subtotal: '1000000000.00' }], '0')).toThrow('Expense total');
   });
 
   it('preserves sub-cent precision for large valid line extensions near a rounding boundary', () => {
@@ -88,5 +105,16 @@ describe('backup validation and merge', () => {
     const backup = sampleBackup();
     backup.invoices.push(sampleInvoice(' INV-1 ', 'another-id'));
     expect(() => readBackup(backup)).toThrow('numbers must be unique');
+  });
+
+  it('validates expense rows in backups without treating unknown types as regular items', () => {
+    const backup = sampleBackup();
+    backup.invoices[0]!.items.push(expense);
+    expect(readBackup(backup)).toEqual(backup);
+    const invoice = backup.invoices[0]!;
+    expect(() => readBackup({ ...backup, invoices: [{ ...invoice, items: [{ ...expense, tax: undefined }] }] }))
+      .toThrow('Expense tax');
+    expect(() => readBackup({ ...backup, invoices: [{ ...invoice, items: [{ ...invoice.items[0], kind: 'unknown' }] }] }))
+      .toThrow('Unsupported line item type');
   });
 });

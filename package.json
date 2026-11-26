@@ -13,7 +13,8 @@
     "check": "vue-tsc -b",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "build:nsis": "tauri build --bundles nsis"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",
@@ -21,18 +22,18 @@
     "@tauri-apps/plugin-fs": "^2.7.1",
     "decimal.js": "^10.6.0",
     "idb": "^8.0.3",
-    "jspdf": "^4.2.1",
-    "jspdf-autotable": "^5.0.2",
     "vue": "^3.5.44"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1",
+    "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.12.6",
     "@types/node": "^24.19.2",
     "@vitejs/plugin-vue": "^6.0.10",
     "@vue/tsconfig": "^0.9.1",
     "fake-indexeddb": "^6.2.4",
     "pdfjs-dist": "^6.2.108",
+    "tailwindcss": "^4.3.5",
     "typescript": "~6.0.3",
     "vite": "^8.3.6",
     "vitest": "^4.0.14",

@@ -2,7 +2,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
   balance, calculate, initialDefaults, mergeBackups, numberKey, paidTotal, paymentCents,
   readBackup, requireText, stable, validDate, validateDefaults, validateInvoice,
-  type Backup, type Defaults, type Invoice, type InvoiceFields, type Receipt,
+  type Backup, type Defaults, type DefaultsSource, type Invoice, type InvoiceFields, type Receipt,
 } from './documents';
 import { isTauri } from './host';
 
@@ -23,9 +23,30 @@ export interface DocumentStorage {
   deleteInvoice(id: string): Promise<void>;
   deleteReceipt(id: string): Promise<void>;
   saveDefaults(defaults: Defaults): Promise<void>;
-  restore(backup: unknown, mode: 'merge' | 'replace', expectedLocal?: string): Promise<void>;
+  restore(backup: unknown, mode: 'merge' | 'replace', expectedLocal?: string, defaults?: RestoreDefaults): Promise<void>;
   /** Human-readable persistence description, or undefined to use browser persistence messaging. */
   persistenceLabel?(): string;
+}
+
+export interface RestoreDefaults {
+  expected: Defaults;
+  source?: DefaultsSource;
+}
+
+export function prepareRestore(local: Backup, incoming: Backup, mode: 'merge' | 'replace',
+  expectedLocal?: string, defaults?: RestoreDefaults): Backup {
+  if (mode === 'replace' && stable(local) !== expectedLocal) {
+    throw new Error('Local records changed since the pre-restore backup. Try again.');
+  }
+  if (defaults && stable(local.defaults) !== stable(defaults.expected)) {
+    throw new Error('Local defaults changed after upload. Close the dialog and upload the backup again.');
+  }
+  if (mode === 'merge') return mergeBackups(local, incoming, defaults?.source);
+  if (defaults?.source === 'local') return { ...incoming, defaults: local.defaults };
+  if (!defaults?.source && stable(local.defaults) !== stable(incoming.defaults)) {
+    throw new Error('Saved defaults conflict. Choose which defaults to use before importing.');
+  }
+  return incoming;
 }
 
 /** Opens the storage backend for the current host: SQLite inside Tauri, IndexedDB in browsers. */
@@ -167,7 +188,7 @@ export class DocumentStore implements DocumentStorage {
     await this.db.put('settings', validateDefaults(defaults), 'defaults');
   }
 
-  async restore(backup: unknown, mode: 'merge' | 'replace', expectedLocal?: string): Promise<void> {
+  async restore(backup: unknown, mode: 'merge' | 'replace', expectedLocal?: string, defaults?: RestoreDefaults): Promise<void> {
     const incoming = readBackup(backup);
     const tx = this.db.transaction(['invoices', 'receipts', 'settings'], 'readwrite');
     try {
@@ -177,10 +198,7 @@ export class DocumentStore implements DocumentStorage {
         receipts: await tx.objectStore('receipts').getAll(),
         defaults: validateDefaults((await tx.objectStore('settings').get('defaults')) ?? initialDefaults),
       };
-      if (mode === 'replace' && stable(local) !== expectedLocal) {
-        throw new Error('Local records changed since the pre-restore backup. Try again.');
-      }
-      const result = mode === 'merge' ? mergeBackups(local, incoming) : incoming;
+      const result = prepareRestore(local, incoming, mode, expectedLocal, defaults);
       await tx.objectStore('invoices').clear();
       await tx.objectStore('receipts').clear();
       await tx.objectStore('settings').clear();

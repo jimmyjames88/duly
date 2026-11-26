@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { nextTick, toRaw, useTemplateRef } from 'vue';
-import { money, type InvoiceFields, type LineItem } from '../lib/documents';
+import { type InvoiceFields, type LineItem } from '../lib/documents';
 import type { PreviewState } from '../lib/preview';
+import DocumentTotals from './DocumentTotals.vue';
+import PanelHeading from './PanelHeading.vue';
+import UiButton from './UiButton.vue';
+import UiTextarea from './UiTextarea.vue';
+import UiTextField from './UiTextField.vue';
 
 const draft = defineModel<InvoiceFields>({ required: true });
 defineProps<{
   title: string;
   disabled: boolean;
-  canDownload: boolean;
+  canPrint: boolean;
   canDelete: boolean;
   hasReceipts: boolean;
   status: string;
@@ -15,11 +20,11 @@ defineProps<{
 }>();
 const emit = defineEmits<{
   save: [];
-  download: [];
+  print: [];
   delete: [];
   error: [message: string];
 }>();
-const descriptions = useTemplateRef<HTMLTextAreaElement[]>('descriptions');
+const descriptions = useTemplateRef<InstanceType<typeof UiTextarea>[]>('descriptions');
 const rowKeys = new WeakMap<LineItem, number>();
 let nextRowId = 0;
 function rowKey(item: LineItem): number {
@@ -31,8 +36,8 @@ function rowKey(item: LineItem): number {
   }
   return key;
 }
-async function addItem(): Promise<void> {
-  draft.value.items.push({ description: '', quantity: '1', price: '0' });
+async function addItem(item: LineItem): Promise<void> {
+  draft.value.items.push(item);
   await nextTick();
   descriptions.value?.at(-1)?.focus();
 }
@@ -46,50 +51,60 @@ function removeItem(index: number): void {
 </script>
 
 <template>
-  <section class="panel" aria-labelledby="editor-title">
-    <div class="panel-title"><h2 id="editor-title">{{ title }}</h2><span class="badge">CAD &middot; Letter</span></div>
+  <section class="rounded-xl border border-line bg-white p-6 [@media_screen_and_(max-width:700px)]:px-3.5 [@media_screen_and_(max-width:700px)]:py-[18px]" aria-labelledby="editor-title">
+    <PanelHeading heading-id="editor-title" :title="title" badge="CAD · Letter" />
     <form id="invoice-form" @submit.prevent="emit('save')">
-      <fieldset id="invoice-controls" :disabled="disabled">
-        <div class="grid three">
-          <label>Invoice number<input v-model="draft.number" name="number" required maxlength="10000" placeholder="INV-001" /></label>
-          <label>Invoice date<input v-model="draft.date" name="date" type="date" required /></label>
-          <label>Due date<input v-model="draft.dueDate" name="dueDate" type="date" required /></label>
+      <fieldset id="invoice-controls" class="min-w-0" :disabled="disabled">
+        <div class="mb-[18px] grid grid-cols-3 gap-4 [@media_screen_and_(max-width:700px)]:grid-cols-1">
+          <UiTextField v-model="draft.number" label="Invoice number" name="number" required maxlength="10000" placeholder="INV-001" />
+          <UiTextField v-model="draft.date" label="Invoice date" name="date" type="date" required />
+          <UiTextField v-model="draft.dueDate" label="Due date" name="dueDate" type="date" required />
         </div>
-        <div class="grid">
-          <label>From<textarea v-model="draft.from" name="from" required maxlength="10000" placeholder="Business name&#10;Address&#10;Contact details"></textarea></label>
-          <label>Bill to<textarea v-model="draft.billTo" name="billTo" required maxlength="10000" placeholder="Client name&#10;Address&#10;Contact details"></textarea></label>
+        <div class="mb-[18px] grid grid-cols-2 gap-4">
+          <UiTextarea v-model="draft.from" label="From" name="from" required maxlength="10000" placeholder="Business name&#10;Address&#10;Contact details" />
+          <UiTextarea v-model="draft.billTo" label="Bill to" name="billTo" required maxlength="10000" placeholder="Client name&#10;Address&#10;Contact details" />
         </div>
-        <div class="section">
-          <div class="section-heading"><h3>Line items</h3><button id="add-item" type="button" :disabled="draft.items.length >= 500" @click="addItem">+ Add item</button></div>
+        <div class="mt-[22px] border-t border-divider pt-5">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-[.95rem] font-bold">Line items</h3>
+            <div class="flex flex-wrap gap-2">
+              <UiButton :disabled="draft.items.length >= 500" @click="addItem({ kind: 'expense', description: '', subtotal: '', tax: '0' })">+ Add expense</UiButton>
+              <UiButton id="add-item" :disabled="draft.items.length >= 500" @click="addItem({ description: '', quantity: '1', price: '0' })">+ Add item</UiButton>
+            </div>
+          </div>
           <div id="items">
-            <div v-for="(item, index) in draft.items" :key="rowKey(item)" class="item">
-              <label>Description<textarea ref="descriptions" v-model="item.description" data-field="description" required maxlength="10000" aria-label="Item description"></textarea></label>
-              <label>Quantity<input v-model="item.quantity" data-field="quantity" inputmode="decimal" required aria-label="Item quantity" /></label>
-              <label>Price (CAD)<input v-model="item.price" data-field="price" inputmode="decimal" required aria-label="Item price" /></label>
-              <label>Line total<output :title="preview.lines[index]?.error || undefined">{{ preview.lines[index]?.text }}</output></label>
-              <button type="button" data-remove aria-label="Remove item" @click="removeItem(index)">x</button>
+            <div v-for="(item, index) in draft.items" :key="rowKey(item)" data-item-row
+              class="mb-3 grid grid-cols-[minmax(80px,1fr)_minmax(50px,.4fr)_minmax(65px,.5fr)_minmax(60px,.5fr)_28px] items-start gap-2 [@media_screen_and_(min-width:1450px)]:grid-cols-[minmax(140px,1fr)_80px_110px_100px_30px] [@media_screen_and_(max-width:700px)]:grid-cols-[1fr_1fr_1fr_30px]">
+              <UiTextarea ref="descriptions" v-model="item.description" compact label-class="[@media_screen_and_(max-width:700px)]:col-span-full"
+                :label="item.kind === 'expense' ? 'Expense description' : 'Description'" data-field="description" required maxlength="10000" :aria-label="item.kind === 'expense' ? 'Expense description' : 'Item description'" />
+              <template v-if="item.kind === 'expense'">
+                <UiTextField v-model="item.subtotal" label="Subtotal" compact inputmode="decimal" required aria-label="Expense subtotal" />
+                <UiTextField v-model="item.tax" label="Tax" compact inputmode="decimal" required aria-label="Expense tax" />
+              </template>
+              <template v-else>
+                <UiTextField v-model="item.quantity" label="Quantity" compact data-field="quantity" inputmode="decimal" required aria-label="Item quantity" />
+                <UiTextField v-model="item.price" label="Price" compact data-field="price" inputmode="decimal" required aria-label="Item price" />
+              </template>
+              <label class="block min-w-0 text-[.7rem] font-semibold">Line total<output class="block pt-[.9rem] text-[.82rem] wrap-anywhere" :title="preview.lines[index]?.error || undefined">{{ preview.lines[index]?.text }}</output></label>
+              <UiButton compact class="mt-[21px]" data-remove :aria-label="item.kind === 'expense' ? 'Remove expense' : 'Remove item'" @click="removeItem(index)">x</UiButton>
             </div>
           </div>
         </div>
-        <div class="grid section">
-          <label>Tax rate (%)<input v-model="draft.taxRate" name="taxRate" inputmode="decimal" required /></label>
-          <label>Payment method <span class="muted">(optional)</span><textarea v-model="draft.paymentMethod" name="paymentMethod" maxlength="10000" placeholder="e.g. Interac e-Transfer&#10;Payment instructions"></textarea></label>
+        <div class="mt-[22px] mb-[18px] grid grid-cols-2 gap-4 border-t border-divider pt-5">
+          <UiTextField v-model="draft.taxRate" label="Tax rate (%)" name="taxRate" inputmode="decimal" required><span class="leading-normal text-muted">Regular items only</span></UiTextField>
+          <UiTextarea v-model="draft.paymentMethod" label="Payment method" name="paymentMethod" maxlength="10000" placeholder="e.g. Interac e-Transfer&#10;Payment instructions"><span class="leading-normal text-muted">(optional)</span></UiTextarea>
         </div>
-        <label>Memo <span class="muted">(optional)</span><textarea v-model="draft.memo" name="memo" maxlength="10000" placeholder="Payment instructions or a note to your client"></textarea></label>
-        <div class="totals">
-          <div><span>Subtotal</span><strong id="subtotal">{{ preview.totals ? money(preview.totals.subtotal) : '--' }}</strong></div>
-          <div><span>Tax</span><strong id="tax">{{ preview.totals ? money(preview.totals.tax) : '--' }}</strong></div>
-          <div class="grand"><span>Grand total (CAD)</span><strong id="total">{{ preview.totals ? money(preview.totals.total) : '--' }}</strong></div>
-        </div>
-        <p id="calculation-error" class="hint" role="status">{{ preview.error }}</p>
-        <p id="snapshot-note" class="hint" :hidden="!hasReceipts">Editing this invoice changes its current balance, but never changes existing receipt snapshots.</p>
-        <div class="actions">
-          <button class="primary" type="submit">Save invoice</button>
-          <button id="invoice-pdf" type="button" :disabled="!canDownload" @click="emit('download')">Download PDF</button>
-          <button id="delete-invoice" type="button" class="danger" :disabled="!canDelete" @click="emit('delete')">Delete</button>
+        <UiTextarea v-model="draft.memo" label="Memo" name="memo" maxlength="10000" placeholder="Payment instructions or a note to your client"><span class="leading-normal text-muted">(optional)</span></UiTextarea>
+        <DocumentTotals :totals="preview.totals" total-label="Grand total" />
+        <p id="calculation-error" class="mb-4 text-copy leading-normal text-muted" role="status">{{ preview.error }}</p>
+        <p id="snapshot-note" class="mb-4 text-copy leading-normal text-muted" :hidden="!hasReceipts">Editing this invoice changes its current balance, but never changes existing receipt snapshots.</p>
+        <div class="mt-[18px] flex flex-wrap gap-2">
+          <UiButton variant="primary" type="submit">Save invoice</UiButton>
+          <UiButton id="invoice-print" :disabled="!canPrint" @click="emit('print')">Print invoice</UiButton>
+          <UiButton id="delete-invoice" variant="danger" :disabled="!canDelete" @click="emit('delete')">Delete</UiButton>
         </div>
       </fieldset>
-      <p id="save-status" role="status">{{ status }}</p>
+      <p id="save-status" class="mt-[15px] text-[.8rem] leading-normal text-muted" role="status">{{ status }}</p>
     </form>
   </section>
 </template>

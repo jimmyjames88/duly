@@ -7,7 +7,6 @@ export interface FileKind {
   mime: string;
 }
 
-export const PDF_FILE: FileKind = { name: 'PDF document', extension: 'pdf', mime: 'application/pdf' };
 export const JSON_FILE: FileKind = { name: 'JSON backup', extension: 'json', mime: 'application/json' };
 
 /**
