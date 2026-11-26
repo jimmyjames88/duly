@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Invoice Maker",
+  "productName": "Duly",
   "version": "0.1.0",
   "identifier": "ca.jamesallen.invoicemaker",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Invoice Maker",
+        "title": "Duly",
         "width": 1440,
         "height": 1000,
         "minWidth": 700,
