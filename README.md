@@ -1,7 +1,8 @@
 # Duly
 
 Duly uses the supplied logo in the app header and its mascot for the favicon
-and platform icons. Regenerate icons with `npx tauri icon public/duly-icon.png`.
+and platform icons. With a local Tauri shell, regenerate its icons with
+`npx tauri icon public/duly-icon.png`.
 The existing application identifier and storage names are retained so updates
 continue to access saved invoices. Business logos on documents are independent
 of Duly's app branding.
@@ -35,9 +36,12 @@ profile requires exporting and restoring a backup.
 
 ## Desktop and mobile (Tauri 2)
 
+The native `src-tauri` directory is local-only and is not included in new
+clones. Restore a copy of the Duly Tauri shell before running native builds
+or Rust tests. Browser development and builds do not need it.
+
 The same frontend runs inside a Tauri 2 shell. Inside Tauri, records are stored
-in a **SQLite database** in the per-user app data directory (via Rust commands
-in [src-tauri/src/storage.rs](src-tauri/src/storage.rs)) instead of IndexedDB,
+in a **SQLite database** in the per-user app data directory instead of IndexedDB,
 and JSON backups use a native save dialog. Printing and PDF destinations depend
 on the platform's webview and print dialog. On first launch, an empty
 database automatically imports any records the embedded webview previously
