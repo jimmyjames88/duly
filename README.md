@@ -1,9 +1,9 @@
 # Invoice Maker
 
-A single-user, browser-based invoice and payment receipt app built with
-Vue 3, TypeScript, and Vite.
+A single-user invoice and payment receipt app built with Vue 3, TypeScript,
+and Vite, which also ships as a Tauri 2 desktop/mobile app.
 No login, backend, cloud sync, analytics, or automatic payment detection.
-Document data stays in your browser; PDF generation uses bundled libraries and
+Document data stays on your device; PDF generation uses bundled libraries and
 fonts, not a remote service.
 
 ## Start the app
@@ -25,6 +25,53 @@ For deployment, run `npm run build` and serve the generated `dist` directory on
 an HTTPS static host. Keep the same origin (scheme, hostname, and port) to retain
 access to your browser's existing records. Changing the origin or browser
 profile requires exporting and restoring a backup.
+
+## Desktop and mobile (Tauri 2)
+
+The same frontend runs inside a Tauri 2 shell. Inside Tauri, records are stored
+in a **SQLite database** in the per-user app data directory (via Rust commands
+in [src-tauri/src/storage.rs](src-tauri/src/storage.rs)) instead of IndexedDB,
+and PDF/backup exports use native save dialogs. On first launch, an empty
+database automatically imports any records the embedded webview previously
+stored in IndexedDB. The plain browser build keeps using IndexedDB; both
+backends implement the same `DocumentStorage` interface and share all
+validation logic.
+
+```sh
+npm run tauri dev     # desktop window against the Vite dev server
+npm run tauri build   # release executable + MSI/NSIS installers
+```
+
+Requires a Rust toolchain (stable MSVC on Windows) and the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Rust storage
+tests run with `cargo test` inside `src-tauri`.
+
+### Android
+
+Requires JDK 17, the Android SDK with platform-tools/platform/build-tools/NDK,
+the `JAVA_HOME`, `ANDROID_HOME`, and `NDK_HOME` environment variables, and the
+Android Rust targets
+(`rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android`).
+
+```sh
+npm run tauri android init                           # once; regenerates gen/android
+npm run tauri android build -- --debug --apk --target aarch64
+```
+
+On Windows, `tauri android build` creates symbolic links and therefore needs
+**Developer Mode** enabled (Settings → System → For developers). Without it,
+build the Rust library first, copy it, and let Gradle skip the Rust task:
+
+```powershell
+# after the tauri build fails at the symlink step, the .so is already compiled
+Copy-Item src-tauri\target\aarch64-linux-android\debug\libapp_lib.so `
+  src-tauri\gen\android\app\src\main\jniLibs\arm64-v8a\
+cd src-tauri\gen\android
+.\gradlew.bat assembleArm64Debug -x rustBuildArm64Debug
+```
+
+iOS requires macOS and is not set up yet. Release APK/AAB signing is not
+configured; debug builds use the Android debug keystore.
 
 ### Transfer data from the original Astro app
 

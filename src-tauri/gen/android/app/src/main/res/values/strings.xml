@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">"Invoice Maker"</string>
+    <string name="main_activity_title">"Invoice Maker"</string>
+</resources>
