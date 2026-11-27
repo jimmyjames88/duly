@@ -1,4 +1,5 @@
 import Decimal from 'decimal.js';
+import { defaultDocumentTemplate, readDocumentTemplate, type DocumentTemplate } from './document-templates';
 import { readLogo, type Logo } from './logos';
 
 const ExactDecimal = Decimal.clone({ precision: 40 });
@@ -63,7 +64,6 @@ export interface Defaults {
   taxRate: string;
   paymentMethod: string;
   memo: string;
-  logo?: Logo;
 }
 
 export type DefaultsSource = 'local' | 'backup';
@@ -73,11 +73,14 @@ export interface Backup {
   invoices: Invoice[];
   receipts: Receipt[];
   defaults: Defaults;
+  businessLogo?: Logo;
+  documentTemplate?: DocumentTemplate;
 }
 
 export const initialDefaults: Defaults = { from: '', taxRate: '0', paymentMethod: '', memo: '' };
 const MAX_CENTS = 100_000_000_000;
 const MAX_TEXT = 10_000;
+export const MAX_LINE_ITEMS = 500;
 
 export function requireText(value: unknown, label: string, required = true): string {
   if (typeof value !== 'string' || value.length > MAX_TEXT || (required && !value.trim())) {
@@ -101,7 +104,9 @@ export function validDate(value: unknown, label: string): string {
 }
 
 function decimal(value: unknown, label: string, positive = false, precision: 2 | 6 = 6): Decimal {
-  const pattern = precision === 2 ? /^\d{1,12}(?:\.\d{1,2})?$/ : /^\d{1,12}(?:\.\d{1,6})?$/;
+  const pattern = precision === 2
+    ? /^(?:\d{1,12}|\d{0,12}\.\d{1,2})$/
+    : /^(?:\d{1,12}|\d{0,12}\.\d{1,6})$/;
   if (typeof value !== 'string' || !pattern.test(value)) {
     throw new Error(`${label} must be a nonnegative decimal with at most ${precision === 2 ? 'two' : 'six'} decimal places.`);
   }
@@ -129,8 +134,8 @@ export function paymentCents(value: string): number {
 }
 
 export function calculate(items: LineItem[], taxRate: string): Totals {
-  if (!Array.isArray(items) || items.length < 1 || items.length > 500) {
-    throw new Error('An invoice needs between 1 and 500 line items.');
+  if (!Array.isArray(items) || items.length < 1 || items.length > MAX_LINE_ITEMS) {
+    throw new Error(`An invoice needs between 1 and ${MAX_LINE_ITEMS} line items.`);
   }
   let itemSubtotal = 0;
   let expenseSubtotal = 0;
@@ -194,7 +199,6 @@ export function newInvoice(defaults: Defaults): InvoiceFields {
     number: '', date: today(), dueDate: today(), from: defaults.from, billTo: '',
     items: [{ description: '', quantity: '1', price: '0' }],
     taxRate: defaults.taxRate, paymentMethod: defaults.paymentMethod, memo: defaults.memo,
-    ...(defaults.logo ? { logo: structuredClone(defaults.logo) } : {}),
   };
 }
 
@@ -257,10 +261,17 @@ export function validateDefaults(value: unknown): Defaults {
     taxRate: requireText(input.taxRate, 'Default tax'),
     paymentMethod: requireText(input.paymentMethod === undefined ? '' : input.paymentMethod, 'Default payment method', false),
     memo: requireText(input.memo === undefined ? '' : input.memo, 'Default memo', false),
-    ...(input.logo === undefined ? {} : { logo: readLogo(input.logo) }),
   };
   if (decimal(defaults.taxRate, 'Default tax').gt(100)) throw new Error('Default tax cannot exceed 100%.');
   return defaults;
+}
+
+export function readStoredSettings(value: unknown): Pick<Backup, 'defaults' | 'businessLogo'> & { documentTemplate: DocumentTemplate } {
+  const defaults = validateDefaults(value);
+  const input = object(value, 'Defaults');
+  const businessLogo = readLogo(input.logo);
+  const documentTemplate = input.documentTemplate === undefined ? defaultDocumentTemplate : readDocumentTemplate(input.documentTemplate);
+  return { defaults, documentTemplate, ...(businessLogo ? { businessLogo } : {}) };
 }
 
 export function readBackup(value: unknown): Backup {
@@ -300,7 +311,11 @@ export function readBackup(value: unknown): Backup {
     if (!ids.has(receipt.invoiceId)) throw new Error('Backup contains a receipt without its invoice.');
   }
   for (const invoice of invoices) balance(invoice, receipts.filter((receipt) => receipt.invoiceId === invoice.id));
-  return { version: 1, invoices, receipts, defaults: validateDefaults(input.defaults) };
+  const { defaults, businessLogo: legacyLogo } = readStoredSettings(input.defaults);
+  const businessLogo = input.businessLogo === undefined ? legacyLogo : readLogo(input.businessLogo);
+  const documentTemplate = input.documentTemplate === undefined ? undefined : readDocumentTemplate(input.documentTemplate);
+  return { version: 1, invoices, receipts, defaults, ...(businessLogo ? { businessLogo } : {}),
+    ...(documentTemplate === undefined ? {} : { documentTemplate }) };
 }
 
 function unique(records: { id: string; number: string }[], label: string): void {
@@ -317,7 +332,12 @@ export function stable(value: unknown): string {
   return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stable(record[key])}`).join(',')}}`;
 }
 
-export function mergeBackups(local: Backup, incoming: Backup, defaultsSource?: DefaultsSource): Backup {
+export function defaultsDiffer(local: Pick<Backup, 'defaults' | 'documentTemplate'>, incoming: Backup): boolean {
+  return stable(local.defaults) !== stable(incoming.defaults) ||
+    (incoming.documentTemplate !== undefined && incoming.documentTemplate !== (local.documentTemplate ?? defaultDocumentTemplate));
+}
+
+export function mergeBackups(local: Backup, incoming: Backup, defaultsSource?: DefaultsSource, logoSource?: DefaultsSource): Backup {
   local = readBackup(local);
   incoming = readBackup(incoming);
   function merge<T extends { id: string; number: string }>(existing: T[], additions: T[], label: string): T[] {
@@ -331,11 +351,16 @@ export function mergeBackups(local: Backup, incoming: Backup, defaultsSource?: D
     }
     return [...records.values()];
   }
-  if (!defaultsSource && stable(local.defaults) !== stable(incoming.defaults)) {
+  if (!defaultsSource && defaultsDiffer(local, incoming)) {
     throw new Error('Saved defaults conflict. Choose which defaults to use before importing.');
+  }
+  if (!logoSource && stable(local.businessLogo) !== stable(incoming.businessLogo)) {
+    throw new Error('Business logos differ. Choose which logo to use before importing.');
   }
   return readBackup({
     version: 1, defaults: defaultsSource === 'backup' ? incoming.defaults : local.defaults,
+    businessLogo: logoSource === 'backup' ? incoming.businessLogo : local.businessLogo,
+    documentTemplate: defaultsSource === 'backup' ? incoming.documentTemplate ?? local.documentTemplate : local.documentTemplate,
     invoices: merge(local.invoices, incoming.invoices, 'Invoice'),
     receipts: merge(local.receipts, incoming.receipts, 'Receipt'),
   });

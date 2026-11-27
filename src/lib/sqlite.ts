@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
+import { defaultDocumentTemplate, type DocumentTemplate } from './document-templates';
 import {
   balance, calculate, initialDefaults, numberKey, paidTotal, paymentCents,
-  readBackup, requireText, stable, validDate, validateDefaults, validateInvoice,
+  readBackup, readStoredSettings, requireText, stable, validDate, validateInvoice,
   type Backup, type Defaults, type Invoice, type InvoiceFields, type Receipt,
 } from './documents';
-import { DocumentStore, prepareRestore, type DocumentStorage, type RestoreDefaults } from './storage';
+import { DocumentStore, prepareRestore, storedSettings, type DocumentStorage, type RestoreDefaults } from './storage';
+import type { Logo } from './logos';
 
 interface StoredBackup {
   version: 1;
@@ -14,7 +16,11 @@ interface StoredBackup {
 }
 
 function normalizeBackup(raw: StoredBackup): Backup {
-  return { ...raw, defaults: validateDefaults(raw.defaults ?? initialDefaults) };
+  return { ...raw, ...readStoredSettings(raw.defaults ?? initialDefaults) };
+}
+
+function nativeBackup({ defaults, businessLogo, documentTemplate, ...records }: Backup): StoredBackup {
+  return { ...records, defaults: storedSettings(defaults, businessLogo, documentTemplate) };
 }
 
 /**
@@ -87,8 +93,8 @@ export class SqliteStore implements DocumentStorage {
     await invoke('storage_delete_receipt', { id });
   }
 
-  async saveDefaults(defaults: Defaults): Promise<void> {
-    await invoke('storage_save_defaults', { defaults: validateDefaults(defaults) });
+  async saveSettings(defaults: Defaults, template: DocumentTemplate, businessLogo?: Logo): Promise<void> {
+    await invoke('storage_save_defaults', { defaults: storedSettings(defaults, businessLogo, template) });
   }
 
   async restore(backup: unknown, mode: 'merge' | 'replace', expectedLocal?: string, defaults?: RestoreDefaults): Promise<void> {
@@ -97,7 +103,7 @@ export class SqliteStore implements DocumentStorage {
     const local = normalizeBackup(raw);
     const result = prepareRestore(local, incoming, mode, expectedLocal, defaults);
     await invoke('storage_replace_all', {
-      backup: result,
+      backup: nativeBackup(result),
       expectedInvoices: local.invoices.map((invoice) => [invoice.id, invoice.updatedAt]),
       expectedReceipts: local.receipts.map((receipt) => receipt.id),
       expectedDefaults: raw.defaults,
@@ -119,9 +125,10 @@ async function migrateFromIndexedDB(): Promise<void> {
     const legacy = await DocumentStore.open();
     try {
       const backup = await legacy.all();
-      if (backup.invoices.length || backup.receipts.length || stable(backup.defaults) !== stable(initialDefaults)) {
+      if (backup.invoices.length || backup.receipts.length || backup.businessLogo ||
+        (backup.documentTemplate && backup.documentTemplate !== defaultDocumentTemplate) || stable(backup.defaults) !== stable(initialDefaults)) {
         await invoke('storage_replace_all', {
-          backup: readBackup(backup), expectedInvoices: [], expectedReceipts: [], expectedDefaults: null,
+          backup: nativeBackup(readBackup(backup)), expectedInvoices: [], expectedReceipts: [], expectedDefaults: null,
         });
       }
     } finally { legacy.close(); }

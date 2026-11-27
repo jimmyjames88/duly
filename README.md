@@ -34,6 +34,10 @@ an HTTPS static host. Keep the same origin (scheme, hostname, and port) to retai
 access to your browser's existing records. Changing the origin or browser
 profile requires exporting and restoring a backup.
 
+On opening the browser app, acknowledge the storage warning before using Duly.
+The acknowledgment is remembered in that browser for 24 hours. Download regular
+JSON backups from **Backup & restore**; browser storage is not a permanent archive.
+
 ## Desktop and mobile (Tauri 2)
 
 The native `src-tauri` directory is local-only and is not included in new
@@ -162,27 +166,42 @@ creation of a new receipt. Deletion does not change existing printed or saved
 copies. Invoices cannot be deleted while linked receipts exist. This is a simple
 document tool, not a tamper-proof accounting ledger or a tax-compliance system.
 
-**Business defaults** remembers From details, a default tax rate, multiline
-payment instructions, a memo, and an optional business logo for new invoices.
+**Settings → Business defaults** remembers From details, a default tax rate,
+multiline payment instructions, and a memo for new invoices.
 Existing invoices and receipt snapshots are not rewritten when defaults change.
 
-Upload a PNG or JPEG logo (up to 2 MB) in Business defaults, then **Save defaults**.
+Choose **Classic** (the original layout), **Modern** (a split header with a
+separate details panel), or **Minimal** (a monochrome metadata strip with
+right-aligned totals) under **Document template** in **Settings → General**.
+Click a template card, then **Save settings** to apply it to all invoices and
+receipts, including existing ones, in previews and future prints or PDFs. It
+does not edit document details or change copies already printed or downloaded.
+
+Upload a PNG or JPEG logo (up to 2 MB) in **Settings → General**, then **Save settings**.
 The app preserves its aspect ratio, resizes it to at most 1024 pixels per side,
-and stores it locally as PNG (up to 512 KB). The logo appears at the top right, opposite the title,
-in invoice and receipt previews and on printed copies. **Remove logo** followed by
-**Save defaults** removes it from future invoices, not existing documents.
-Logos are included in JSON backups and immutable receipt snapshots. Older
-backups without branding or the new defaults fields remain supported.
+and stores it locally as PNG (up to 512 KB). The logo appears in the header
+of every invoice and receipt preview and printout, including existing documents.
+To remove it from all documents, choose **Remove logo** and **Save settings**.
+Neither action changes previously exported PDFs or printed copies. Backups
+include the current business logo. Older backups use their default logo as the
+business logo; logos embedded in individual documents are no longer displayed.
 
 Both invoice payment instructions and receipt payment details are multiline.
 Receipt payment details are still entered manually, not inferred from business
 defaults.
+
+When entering line items with the keyboard, press **Tab** from the last row's
+remove button to add a regular item and focus its description. If the last
+regular item has a blank description and a zero price, **Tab** removes it and
+moves to the tax rate. If it is the only row, it stays in place.
 
 ### Calculation rules
 
 - CAD only, stored as integer cents after decimal-safe calculation.
 - Positive fractional quantities and nonnegative unit prices support up to six
   decimal places. Each line extension is rounded half up to cents.
+- Line-item decimals like `.5` calculate as you type and become `0.5` when
+  you leave the field.
 - The invoice subtotal adds rounded regular line amounts and expense subtotals.
   The invoice tax rate (0–100%) applies only to the regular item subtotal and is
   rounded half up to cents. Entered expense tax is added separately, never
@@ -192,7 +211,7 @@ defaults.
 - Up to 500 line items, including expenses; text fields are limited to 10,000 characters.
   Monetary totals and total payments are bounded to CAD 1,000,000,000.
 - Dates are calendar dates without timezone conversion. Due date cannot precede
-  invoice date.
+  invoice date. When the dates match, the invoice displays **Due on Receipt**.
 
 ## Local storage and backups
 
@@ -206,8 +225,8 @@ shows whether the browser granted it; permission may be denied. Even persistent
 storage does not replace backups.
 
 Use **Backup & restore → Download JSON backup** regularly. Backups preserve
-editable invoices, immutable receipt snapshots, IDs, links, and business
-defaults. PDFs alone cannot restore editable records. JSON backups contain
+editable invoices, immutable receipt snapshots, IDs, links, business defaults,
+the business logo, and the active document template. PDFs alone cannot restore editable records. JSON backups contain
 readable document data: store them securely outside the browser.
 
 Upload a version-1 backup (maximum 25 MB). All records, dates, amounts, numbers,
@@ -218,15 +237,34 @@ snapshot totals, and invoice links are validated before any writes.
 - **Replace all records:** request a pre-restore JSON backup download, confirm
   that you have saved it, then confirm replacement. Replacement is atomic and
   rejects concurrent changes made after the pre-restore snapshot.
-- If business defaults differ, compare the two sets and choose **Keep current
-  defaults** or **Use backup defaults** before merging or replacing records.
-  The choice applies to future invoices, not saved invoices or receipt snapshots.
+- If business defaults or the document template differ, compare the two sets
+  and choose **Keep current defaults** or **Use backup defaults** before merging
+  or replacing records. Business defaults still apply only to new invoices;
+  the template applies to all documents. Older backups without a template
+  leave the current template unchanged.
+- If business logos differ, choose the current or backup logo independently of
+  business defaults. The chosen logo applies to all documents.
 
 Save errors retain your draft. Stale invoice writes are rejected; reselect the
 invoice from the list to reload its saved version (confirming any discarded
 edits). Other open tabs do not automatically update their displayed records.
 
 ## Validation
+
+### Seed development data
+
+Run `npm run seed` to generate `duly-demo-backup.json` with 50 Faker-generated
+invoices and 0–3 payment receipts per invoice. The fixed seed makes the same
+data reproducible across runs.
+The script doesn't write to your browser or Tauri database. In Duly, open
+**Backup & restore**, upload the file, and choose **Merge**. If prompted,
+choose **Keep current defaults** to leave your business settings unchanged.
+Merging the same unchanged demo records again skips duplicates.
+
+The default output file is Git-ignored. To write to a different path, run
+`npm run seed -- <output-path>`. To replace the existing demo backup, run
+`npm run seed -- --overwrite`. This replaces only the output file, not any
+records already imported into Duly.
 
 ```sh
 npm test
@@ -251,21 +289,6 @@ responsive layout. Stop the development server when finished.
 They also cover Vue-bound row removal and live totals, reverted draft edits,
 failed-save draft retention, native dialog reopening after Escape, and importing
 original version-1 backups with legacy defaults.
-### Seed development data
-
-Run `npm run seed` to generate `duly-demo-backup.json` with 50 Faker-generated
-invoices and 0–3 payment receipts per invoice. The fixed seed makes the same
-data reproducible across runs.
-The script doesn't write to your browser or Tauri database. In Duly, open
-**Backup & restore**, upload the file, and choose **Merge**. If prompted,
-choose **Keep current defaults** to leave your business settings unchanged.
-Merging the same unchanged demo records again skips duplicates.
-
-The default output file is Git-ignored. To write to a different path, run
-`npm run seed -- <output-path>`. To replace the existing demo backup, run
-`npm run seed -- --overwrite`. This replaces only the output file, not any
-records already imported into Duly.
-
 
 Unit tests cover cent rounding, invalid data, uniqueness, stale writes, and
 transaction failures.

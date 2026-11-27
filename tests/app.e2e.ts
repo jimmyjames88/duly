@@ -1,8 +1,31 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { DocumentTemplate } from '../src/lib/document-templates';
 import { calculate, readBackup, stable, type Backup, type Receipt } from '../src/lib/documents';
 import { sampleBackup, sampleLogo } from '../src/lib/test-fixtures';
+
+function storageWarning(page: Page) {
+  return page.getByRole('dialog', { name: 'Browser storage is not permanent' });
+}
+
+async function openApp(page: Page): Promise<void> {
+  await page.goto('/');
+  await storageWarning(page).getByRole('button', { name: 'Yes, I understand' }).click();
+}
+
+async function chooseTemplate(page: Page, template: DocumentTemplate, previous?: DocumentTemplate): Promise<void> {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const cards = settings.getByRole('group', { name: 'Document template' });
+  if (previous) await expect(cards.getByRole('radio', { name: new RegExp(`^${previous}$`, 'i') })).toBeChecked();
+  const radio = page.getByRole('radio', { name: new RegExp(`^${template}$`, 'i') });
+  await cards.locator('label').filter({ has: radio }).click();
+  await expect(radio).toBeChecked();
+  await settings.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(settings).toBeHidden();
+  await expect(page.locator('[data-document]')).toHaveAttribute('data-template', template);
+}
 
 async function createInvoice(page: Page, number = 'INV-1', memo = 'Merci de votre confiance.'): Promise<void> {
   await page.locator('[name="number"]').fill(number);
@@ -51,7 +74,7 @@ async function printDocument(page: Page, button: string, number: string): Promis
   return page.pdf({ preferCSSPageSize: true });
 }
 
-async function pdfPages(bytes: Buffer): Promise<string[]> {
+async function pdfPages(bytes: Buffer, titleInsetPx = 0): Promise<string[]> {
   const loading = getDocument({ data: new Uint8Array(bytes) });
   const pdf = await loading.promise;
   try {
@@ -65,7 +88,7 @@ async function pdfPages(bytes: Buffer): Promise<string[]> {
       if (index === 1) {
         const title = content.items.find((item) => 'str' in item && /^(INVOICE|PAYMENT RECEIPT)$/.test(item.str));
         if (!title || !('transform' in title)) throw new Error('The printable document title is missing.');
-        expect(Math.abs(title.transform[4] - 43.2)).toBeLessThan(1);
+        expect(Math.abs(title.transform[4] - (43.2 + titleInsetPx * .75))).toBeLessThan(1);
       }
       pages.push(content.items.map((item) => 'str' in item ? item.str : '').join(' ').replace(/\s+/g, ' '));
     }
@@ -96,10 +119,37 @@ async function pdfLogoSize(bytes: Buffer): Promise<{ width: number; height: numb
   } finally { await loading.destroy(); }
 }
 
+test('requires acknowledgment of browser storage risks again after 24 hours', async ({ page }) => {
+  const start = Date.UTC(2026, 10, 26, 12);
+  const day = 24 * 60 * 60 * 1000;
+  await page.clock.setFixedTime(start);
+  await page.goto('/');
+  const warning = storageWarning(page);
+  const acknowledge = warning.getByRole('button', { name: 'Yes, I understand' });
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText('download regular JSON backups');
+  await expect(acknowledge).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(warning).toBeVisible();
+  await page.reload();
+  await expect(warning).toBeVisible();
+  await acknowledge.click();
+  await expect(warning).toBeHidden();
+
+  await page.clock.setFixedTime(start + day - 1);
+  await page.reload();
+  await expect(page.locator('#open-backup')).toBeEnabled();
+  await expect(warning).toBeHidden();
+
+  await page.clock.setFixedTime(start + day);
+  await page.reload();
+  await expect(warning).toBeVisible();
+});
+
 test('Vue-bound rows, live totals, reverted edits, and failed-save draft retention', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/');
+  await openApp(page);
   await createInvoice(page);
   await page.locator('[name="memo"]').fill('Live bound memo\nSecond line');
   await expect(page.locator('#preview-memo')).toHaveText('Live bound memo\nSecond line');
@@ -110,7 +160,6 @@ test('Vue-bound rows, live totals, reverted edits, and failed-save draft retenti
   await page.emulateMedia({ media: null });
   await page.locator('[name="memo"]').fill('Merci de votre confiance.');
   await expect(page.locator('#invoice-print')).toBeEnabled();
-  await expect(page.locator('#preview-state')).toHaveText('Saved invoice');
 
   await page.locator('#add-item').click();
   const rows = page.locator('[data-item-row]');
@@ -159,7 +208,7 @@ test('Vue-bound rows, live totals, reverted edits, and failed-save draft retenti
   await expect(page.locator('#defaults-dialog')).not.toBeVisible();
   await page.locator('#open-defaults').click();
   await expect(page.locator('#defaults-dialog')).toBeVisible();
-  await page.getByRole('button', { name: 'Close defaults' }).click();
+  await page.getByRole('button', { name: 'Close settings' }).click();
   await expect(page.getByRole('note', { name: 'Browser storage warning' })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -177,7 +226,7 @@ test('imports original version-1 backups with legacy defaults and immutable rece
     version: 1, invoices: original.invoices, receipts: [receipt],
     defaults: { from: 'Original business', taxRate: '5' },
   };
-  await page.goto('/');
+  await openApp(page);
   await expect(page.locator('#open-backup')).toBeEnabled();
   await page.locator('#open-backup').click();
   await page.locator('#backup-file').setInputFiles({
@@ -196,7 +245,7 @@ test('imports original version-1 backups with legacy defaults and immutable rece
   await expect(page.locator('#preview-method')).toContainText('Original payment details');
   await page.locator('#open-backup').click();
   const roundTrip = readBackup(JSON.parse((await download(page, '#export-backup')).bytes.toString()));
-  expect(stable(roundTrip)).toBe(stable(readBackup(legacy)));
+  expect(stable(roundTrip)).toBe(stable({ ...readBackup(legacy), documentTemplate: 'classic' }));
   await page.getByRole('button', { name: 'Close backup' }).click();
   await page.locator('#new-invoice').click();
   await expect(page.locator('[name="from"]')).toHaveValue('Original business');
@@ -208,8 +257,13 @@ test('imports original version-1 backups with legacy defaults and immutable rece
 test('prints saved invoices and immutable receipt snapshots without workspace controls', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/');
+  await openApp(page);
+  const preview = page.getByRole('region', { name: 'Live preview' });
+  await expect(preview.getByRole('button', { name: 'Print invoice' })).toBeDisabled();
+  await expect(preview.getByRole('button', { name: 'Delete invoice' })).toBeDisabled();
   await createInvoice(page);
+  await expect(preview.getByRole('button', { name: 'Print invoice' })).toBeEnabled();
+  await expect(preview.getByRole('button', { name: 'Delete invoice' })).toBeEnabled();
   await expect(page.locator('#total')).toHaveText('$113.00');
   await payment(page, 'REC-1', '40');
   await expect(page.locator('#balance-badge')).toHaveText('Balance: $73.00');
@@ -227,12 +281,13 @@ test('prints saved invoices and immutable receipt snapshots without workspace co
   const [receiptText] = await pdfPages(await printDocument(page, 'Print receipt', 'REC-1'));
   expect(receiptText).toContain('Invoice reference: INV-1');
   expect(receiptText).toContain('Atelier Érable');
-  expect(receiptText).toContain('Amount received: $40.00');
-  expect(receiptText).toContain('Balance after this payment: $73.00');
+  expect(receiptText).toContain('Payment amount: $40.00');
+  expect(receiptText).toContain('Balance due: $73.00');
   expect(receiptText).toContain('Merci de votre confiance.');
   expect(receiptText).not.toContain('INV-EDITED');
   await page.getByRole('button', { name: 'View receipt REC-2', exact: true }).click();
-  await expect(page.locator('[data-document]')).toContainText('Credit after this payment: $7.00');
+  await expect(page.locator('[data-document]')).toContainText(/Credit after this payment:\s*\$7\.00/);
+  await page.getByRole('button', { name: 'Back to invoice' }).click();
   const [invoiceText] = await pdfPages(await printDocument(page, 'Print invoice', 'INV-EDITED'));
   expect(invoiceText).toContain('Total $113.00');
   expect(invoiceText).toContain('Edited after payment');
@@ -256,8 +311,142 @@ test('prints saved invoices and immutable receipt snapshots without workspace co
   expect(errors).toEqual([]);
 });
 
+test('shows Due on Receipt on invoices with matching dates across all templates', async ({ page }) => {
+  await openApp(page);
+  await createInvoice(page);
+  const dueDate = page.locator('[name="dueDate"]');
+  await dueDate.fill('2026-11-25');
+  await page.getByRole('button', { name: 'Save invoice', exact: true }).click();
+  await expect(page.locator('#notice')).toHaveText('Invoice saved locally.');
+
+  const article = page.locator('[data-document]');
+  for (const template of ['classic', 'modern', 'minimal'] as const) {
+    await chooseTemplate(page, template);
+    await expect(article).toContainText('Due on Receipt');
+    const [printed] = await pdfPages(await printDocument(page, 'Print invoice', 'INV-1'), template === 'modern' ? 21 : 0);
+    expect(printed).toContain('Due Date: Due on Receipt');
+  }
+  await expect(dueDate).toHaveValue('2026-11-25');
+  await payment(page, 'REC-SAME-DATE', '40');
+  await page.getByRole('button', { name: 'View receipt REC-SAME-DATE', exact: true }).click();
+  await expect(article).not.toContainText('Due on Receipt');
+  await expect(article).toContainText('Payment date:');
+});
+
+test('keeps template choices pending until settings are saved', async ({ page }) => {
+  await openApp(page);
+  const article = page.locator('[data-document]');
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const cards = settings.getByRole('group', { name: 'Document template' });
+  const classic = cards.getByRole('radio', { name: 'Classic', exact: true });
+  const modern = page.getByRole('radio', { name: 'Modern', exact: true });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(settings.getByRole('combobox')).toHaveCount(0);
+  await expect(classic).toBeChecked();
+  await classic.press('ArrowRight');
+  await expect(modern).toBeChecked();
+  await expect(article).toHaveAttribute('data-template', 'classic');
+  await settings.getByRole('button', { name: 'Close settings' }).click();
+  await expect(article).toHaveAttribute('data-template', 'classic');
+
+  await page.reload();
+  await expect(article).toHaveAttribute('data-template', 'classic');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(classic).toBeChecked();
+  await cards.locator('label').filter({ has: modern }).click();
+  await expect(modern).toBeChecked();
+  await expect(article).toHaveAttribute('data-template', 'classic');
+  await settings.getByRole('textbox', { name: 'Default From' }).fill('Saved with the template');
+  await settings.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(settings).toBeHidden();
+  await expect(article).toHaveAttribute('data-template', 'modern');
+  await page.reload();
+  await expect(article).toHaveAttribute('data-template', 'modern');
+  await expect(page.locator('[name="from"]')).toHaveValue('Saved with the template');
+});
+
+test('switches the global template only in settings and prints existing documents', async ({ page }) => {
+  await openApp(page);
+  const article = page.locator('[data-document]');
+  const templatePicker = page.getByRole('group', { name: 'Document template' });
+  await expect(article).toHaveAttribute('data-template', 'classic');
+  await expect(templatePicker).toHaveCount(0);
+  await createInvoice(page);
+  await payment(page, 'REC-TEMPLATE', '40');
+  await expect(page.locator('#balance-badge')).toHaveText('Balance: $73.00');
+
+  await chooseTemplate(page, 'modern', 'classic');
+  const metadata = article.locator('header dl');
+  const title = article.getByRole('heading', { name: 'INVOICE', exact: true });
+  await expect(metadata).toContainText('Due Date:');
+  const modern = await metadata.boundingBox();
+  const modernTitle = await title.boundingBox();
+  expect(modern!.x).toBeGreaterThan(modernTitle!.x + modernTitle!.width);
+  await expect(page.locator('#preview-total')).toHaveCSS('font-size', '16px');
+  await expect(page.locator('#invoice-print')).toBeEnabled();
+  const [invoiceText] = await pdfPages(await printDocument(page, 'Print invoice', 'INV-1'), 21);
+  expect(invoiceText).toContain('Design consultation');
+  expect(invoiceText).toContain('Due Date: 2026-12-25');
+  expect(invoiceText).toContain('Total $113.00');
+  expect(invoiceText).not.toMatch(/Document template|Print invoice|Your invoice workspace/);
+
+  await page.getByRole('button', { name: 'View receipt REC-TEMPLATE', exact: true }).click();
+  await expect(templatePicker).toHaveCount(0);
+  await chooseTemplate(page, 'minimal', 'modern');
+  const minimal = await metadata.boundingBox();
+  const minimalTitle = await article.getByRole('heading', { name: 'PAYMENT RECEIPT', exact: true }).boundingBox();
+  expect(minimal!.y).toBeGreaterThan(minimalTitle!.y + minimalTitle!.height);
+  const metadataCells = await metadata.locator(':scope > div').all();
+  const [number, paymentDate, reference] = await Promise.all(metadataCells.map((cell) => cell.boundingBox()));
+  expect(number!.y).toBe(reference!.y);
+  expect(number!.x).toBeLessThan(paymentDate!.x);
+  expect(paymentDate!.x).toBeLessThan(reference!.x);
+  const summary = await article.getByRole('region', { name: 'Payment summary' }).boundingBox();
+  const items = await article.getByRole('table', { name: 'Preview line items' }).boundingBox();
+  expect(summary!.width).toBeLessThan(items!.width);
+  expect(summary!.x + summary!.width).toBeCloseTo(items!.x + items!.width);
+  const [receiptText] = await pdfPages(await printDocument(page, 'Print receipt', 'REC-TEMPLATE'));
+  expect(receiptText).toContain('Invoice reference: INV-1');
+  expect(receiptText).toContain('Payment amount: $40.00');
+  expect(receiptText).toContain('Balance due: $73.00');
+  expect(receiptText).not.toMatch(/Document template|Back to invoice|Print receipt/);
+
+  await page.setViewportSize({ width: 350, height: 850 });
+  for (const template of ['minimal', 'modern'] as const) {
+    await chooseTemplate(page, template);
+    const { clientWidth, scrollWidth } = await article.evaluate((element) => ({
+      clientWidth: element.clientWidth, scrollWidth: element.scrollWidth,
+    }));
+    expect(scrollWidth).toBeLessThanOrEqual(clientWidth + 1);
+  }
+  await chooseTemplate(page, 'minimal');
+  await page.reload();
+  await expect(article).toHaveAttribute('data-template', 'minimal');
+  const memo = page.locator('[name="memo"]');
+  await memo.fill('Unsaved draft memo');
+  await chooseTemplate(page, 'classic', 'minimal');
+  await expect(memo).toHaveValue('Unsaved draft memo');
+  await expect(page.locator('#invoice-print')).toBeDisabled();
+});
+
+test('restores a differing template using the existing defaults choice', async ({ page }) => {
+  await openApp(page);
+  await page.locator('#open-backup').click();
+  const saved = await download(page, '#export-backup');
+  expect(readBackup(JSON.parse(saved.bytes.toString())).documentTemplate).toBe('classic');
+  await upload(page, { ...sampleBackup(), documentTemplate: 'modern' });
+  const defaults = page.getByRole('group', { name: /Business defaults or document templates differ/ });
+  await expect(defaults).toContainText('Template: Classic');
+  await expect(defaults).toContainText('Template: Modern');
+  await expect(page.locator('#merge-backup')).toBeDisabled();
+  await defaults.getByRole('radio', { name: 'Use backup defaults' }).check();
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.locator('#merge-backup').click();
+  await expect(page.locator('[data-document]')).toHaveAttribute('data-template', 'modern');
+});
+
 test('chooses differing business defaults before merging or replacing records', async ({ page }) => {
-  await page.goto('/');
+  await openApp(page);
   await createInvoice(page);
   const backup = sampleBackup();
   backup.invoices[0]!.number = 'IMPORTED';
@@ -290,7 +479,7 @@ test('chooses differing business defaults before merging or replacing records', 
 });
 
 test('backup merge/replace round trips, atomic conflicts, defaults, and responsive layout', async ({ page }) => {
-  await page.goto('/');
+  await openApp(page);
   await createInvoice(page);
   await payment(page, 'REC-1', '40');
   await expect(page.locator('#balance-badge')).toContainText('$73.00');
@@ -335,7 +524,7 @@ test('backup merge/replace round trips, atomic conflicts, defaults, and responsi
   await page.locator('#open-defaults').click();
   await page.locator('[name="defaultFrom"]').fill('Default business');
   await page.locator('[name="defaultTax"]').fill('5');
-  await page.getByRole('button', { name: 'Save defaults' }).click();
+  await page.getByRole('button', { name: 'Save settings' }).click();
   await page.locator('#new-invoice').click();
   await expect(page.locator('[name="from"]')).toHaveValue('Default business');
   await expect(page.locator('[name="taxRate"]')).toHaveValue('5');
@@ -355,12 +544,13 @@ test('backup merge/replace round trips, atomic conflicts, defaults, and responsi
   await expect(page.locator('[name="taxRate"]')).toHaveValue('13');
 });
 
-test('multiline business defaults, logo uploads, historical branding, and logo backup restore', async ({ page }) => {
-  await page.goto('/');
+test('settings apply the current business logo to all documents and let imports choose branding', async ({ page }) => {
+  await openApp(page);
   await createInvoice(page, 'LEGACY');
   const instructions = 'Interac e-Transfer\nUse the invoice number as your reference';
   const memo = 'Thank you for your business.\nPlease keep this invoice.';
   await page.locator('#open-defaults').click();
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
   await page.locator('[name="defaultPaymentMethod"]').fill(instructions);
   await page.locator('[name="defaultMemo"]').fill(memo);
   await page.locator('#logo-file').setInputFiles({
@@ -375,7 +565,8 @@ test('multiline business defaults, logo uploads, historical branding, and logo b
     name: 'logo.png', mimeType: 'image/png', buffer: Buffer.from(sampleLogo().data.split(',')[1]!, 'base64'),
   });
   await expect(page.locator('#defaults-logo')).toBeVisible();
-  await page.getByRole('button', { name: 'Save defaults', exact: true }).click();
+  await page.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(page.locator('#preview-logo')).toBeVisible();
   await page.locator('#new-invoice').click();
   await expect(page.locator('[name="paymentMethod"]')).toHaveValue(instructions);
   await expect(page.locator('[name="memo"]')).toHaveValue(memo);
@@ -411,14 +602,17 @@ test('multiline business defaults, logo uploads, historical branding, and logo b
   });
   await expect.poll(() => page.locator('#defaults-logo').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1024);
   expect(await page.locator('#defaults-logo').evaluate((image: HTMLImageElement) => image.naturalHeight)).toBe(256);
-  await page.getByRole('button', { name: 'Save defaults', exact: true }).click();
+  await page.getByRole('button', { name: 'Save settings', exact: true }).click();
   await page.reload();
   await page.locator('#history button').filter({ hasText: 'BRANDED' }).click();
-  await expect.poll(() => page.locator('#preview-logo').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(4);
+  await expect.poll(() => page.locator('#preview-logo').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1024);
   await expect(page.locator('[name="memo"]')).toHaveValue(memo);
+  await page.getByRole('button', { name: 'View receipt BRANDED-REC', exact: true }).click();
+  await expect.poll(() => page.locator('#preview-logo').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1024);
   await page.locator('#open-defaults').click();
   await page.locator('#remove-logo').click();
-  await page.getByRole('button', { name: 'Save defaults', exact: true }).click();
+  await page.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(page.locator('#preview-logo')).toBeHidden();
   await page.locator('#new-invoice').click();
   await expect(page.locator('#preview-logo')).toBeHidden();
   await expect(page.locator('[name="paymentMethod"]')).toHaveValue(instructions);
@@ -429,10 +623,20 @@ test('multiline business defaults, logo uploads, historical branding, and logo b
 
   await page.locator('#open-backup').click();
   const backup = readBackup(JSON.parse((await download(page, '#export-backup')).bytes.toString()));
-  expect(backup.defaults.logo).toBeUndefined();
-  expect(backup.receipts[0]!.snapshot.logo?.width).toBe(4);
+  expect(backup.businessLogo).toBeUndefined();
+  expect(backup.receipts[0]!.snapshot.logo).toBeUndefined();
+  const withLogo = { ...backup, businessLogo: sampleLogo() };
   page.on('dialog', (dialog) => dialog.accept());
-  await upload(page, backup);
+  await upload(page, withLogo);
+  await expect(page.locator('#merge-backup')).toBeDisabled();
+  await expect(page.locator('#replace-backup')).toBeDisabled();
+  await page.getByRole('radio', { name: 'Keep current logo setting' }).check();
+  await page.locator('#merge-backup').click();
+  await expect(page.locator('#notice')).toHaveText('Backup merged successfully.');
+  await expect(page.locator('#preview-logo')).toBeHidden();
+  await page.locator('#open-backup').click();
+  await upload(page, withLogo);
+  await page.getByRole('radio', { name: 'Use backup logo setting' }).check();
   await download(page, '#replace-backup');
   await expect(page.locator('#notice')).toContainText('All local records replaced.');
   await page.locator('#history button').filter({ hasText: 'BRANDED' }).click();
@@ -442,8 +646,98 @@ test('multiline business defaults, logo uploads, historical branding, and logo b
   expect((await pdfPages(receiptPDF))[0]).toContain('Payment confirmed manually');
 });
 
+test('tabs from the last remove button into a new regular line item', async ({ page }) => {
+  await openApp(page);
+  const rows = page.locator('[data-item-row]');
+  const firstRemove = rows.first().getByRole('button', { name: 'Remove item' });
+  await firstRemove.press('Shift+Tab');
+  await expect(rows.first().getByRole('textbox', { name: 'Item price' })).toBeFocused();
+  await expect(rows).toHaveCount(1);
+
+  await firstRemove.press('Tab');
+  await expect(page.locator('[name="taxRate"]')).toBeFocused();
+  await expect(rows).toHaveCount(1);
+
+  await rows.first().getByRole('textbox', { name: 'Item description' }).fill('Free consultation');
+  await firstRemove.press('Tab');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.last().getByRole('textbox', { name: 'Item description' })).toBeFocused();
+  await rows.last().getByRole('textbox', { name: 'Item price' }).fill('1');
+  await rows.last().getByRole('button', { name: 'Remove item' }).press('Tab');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.last().getByRole('textbox', { name: 'Item description' })).toBeFocused();
+  await rows.last().getByRole('textbox', { name: 'Item price' }).fill('0.00');
+  await rows.last().getByRole('button', { name: 'Remove item' }).press('Tab');
+  await expect(page.locator('[name="taxRate"]')).toBeFocused();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.last().getByRole('textbox', { name: 'Item price' })).toHaveValue('1');
+
+  await page.getByRole('button', { name: '+ Add expense' }).click();
+  const expenseDescription = rows.last().getByRole('textbox', { name: 'Expense description' });
+  await expect(expenseDescription).toBeFocused();
+  await rows.nth(1).getByRole('button', { name: 'Remove item' }).press('Tab');
+  await expect(expenseDescription).toBeFocused();
+  await expect(rows).toHaveCount(3);
+
+  await rows.last().getByRole('button', { name: 'Remove expense' }).press('Tab');
+  await expect(rows).toHaveCount(4);
+  await expect(rows.last().getByRole('textbox', { name: 'Item description' })).toBeFocused();
+  await rows.last().getByRole('button', { name: 'Remove item' }).press('Tab');
+  await expect(page.locator('[name="taxRate"]')).toBeFocused();
+  await expect(rows).toHaveCount(3);
+  await expect(expenseDescription).toBeVisible();
+});
+
+test('tabs to the tax rate when the invoice already has 500 rows', async ({ page }) => {
+  await openApp(page);
+  const backup = sampleBackup();
+  const invoice = backup.invoices[0]!;
+  invoice.items = Array.from({ length: 500 }, (_, index) => ({
+    description: `Service ${index + 1}`, quantity: '1', price: '2',
+  }));
+  await page.locator('#open-backup').click();
+  await upload(page, backup);
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.locator('#merge-backup').click();
+  await page.locator('#history button').click();
+  const rows = page.locator('[data-item-row]');
+  await expect(rows).toHaveCount(500);
+  await rows.last().getByRole('button', { name: 'Remove item' }).press('Tab');
+  await expect(page.locator('[name="taxRate"]')).toBeFocused();
+  await expect(rows).toHaveCount(500);
+});
+
+test('allows only digits and one decimal point when typing a unit price', async ({ page }) => {
+  await openApp(page);
+  const price = page.getByRole('textbox', { name: 'Item price', exact: true });
+  await price.press('ControlOrMeta+a');
+  await price.pressSequentially('.9x-., 9');
+  await expect(price).toHaveValue('.99');
+  await price.press('ControlOrMeta+a');
+  await price.pressSequentially('1.2');
+  await price.press('Backspace');
+  await price.pressSequentially('3');
+  await expect(price).toHaveValue('1.3');
+});
+
+test('adds a leading zero when leaving line-item decimal fields', async ({ page }) => {
+  await openApp(page);
+  await page.getByRole('button', { name: '+ Add expense', exact: true }).click();
+  for (const [name, entered, formatted] of [
+    ['Item quantity', '.5', '0.5'],
+    ['Item price', '.99', '0.99'],
+    ['Expense subtotal', '.99', '0.99'],
+    ['Expense tax', '.07', '0.07'],
+  ] as const) {
+    const field = page.getByRole('textbox', { name, exact: true });
+    await field.fill(entered);
+    await field.press('Tab');
+    await expect(field).toHaveValue(formatted);
+  }
+});
+
 test('expenses use their entered tax and survive saving, receipt snapshots, printing, and backup restore', async ({ page }) => {
-  await page.goto('/');
+  await openApp(page);
   await createInvoice(page);
   await page.getByRole('button', { name: '+ Add expense' }).click();
   const description = page.getByRole('textbox', { name: 'Expense description' });
@@ -480,10 +774,15 @@ test('expenses use their entered tax and survive saving, receipt snapshots, prin
   await expect(page.locator('#preview-total')).toHaveText('$119.00');
   await page.getByRole('button', { name: 'View receipt REC-EXP' }).click();
   await expect(row).toContainText('Tax: 0.25');
+  const summary = page.getByRole('region', { name: 'Payment summary' });
+  await expect(summary).toContainText('$40.00');
+  await expect(summary).toContainText('$78.25');
   const [printed] = await pdfPages(await printDocument(page, 'Print receipt', 'REC-EXP'));
   expect(printed).toContain('Client parking');
   expect(printed).toContain('Subtotal: 5.00 Tax: 0.25 $5.25');
-  expect(printed).toContain('Balance after this payment: $78.25');
+  expect(printed).toContain('Balance due: $78.25');
+  expect(printed).toContain('Interac');
+  expect(printed).toContain('Merci de votre confiance.');
 });
 
 test('long invoices print across Letter pages with repeated table headers and no clipped text', async ({ page }) => {
@@ -495,22 +794,26 @@ test('long invoices print across Letter pages with repeated table headers and no
   }));
   invoice.items[25]!.description += `\n${'Long description\n'.repeat(80)}End of long description`;
   invoice.memo = `Start of memo\n${'Memo detail\n'.repeat(80)}End of memo`;
-  await page.goto('/');
+  await openApp(page);
   await page.locator('#open-backup').click();
   await upload(page, backup);
   page.on('dialog', (dialog) => dialog.accept());
   await download(page, '#replace-backup');
   await page.locator('#history button').click();
-  const pages = await pdfPages(await printDocument(page, 'Print invoice', invoice.number));
-  expect(pages.length).toBeGreaterThan(2);
-  expect(pages.filter((text) => text.includes('Description Qty Price Total')).length).toBeGreaterThan(1);
-  const text = pages.join(' ');
-  expect(text.match(/Address detail/g)).toHaveLength(65);
-  expect(text).toContain('End of address');
-  expect(text.match(/Long description/g)).toHaveLength(80);
-  expect(text.match(/Memo detail/g)).toHaveLength(80);
-  expect(text).toContain('End of long description');
-  expect(text).toContain('Service 70');
-  expect(text).toContain('Total $158.20');
-  expect(text).toContain('End of memo');
+  for (const template of ['classic', 'modern', 'minimal'] as const) {
+    await chooseTemplate(page, template);
+    const pages = await pdfPages(await printDocument(page, 'Print invoice', invoice.number), template === 'modern' ? 21 : 0);
+    expect(pages.length).toBeGreaterThan(2);
+    expect(pages.filter((text) => text.includes('Description Qty Price Total')).length).toBeGreaterThan(1);
+    const text = pages.join(' ');
+    expect(text.match(/Address detail/g)).toHaveLength(65);
+    expect(text).toContain('End of address');
+    expect(text.match(/Long description/g)).toHaveLength(80);
+    expect(text.match(/Memo detail/g)).toHaveLength(80);
+    expect(text).toContain('End of long description');
+    expect(text).toContain('Service 70');
+    expect(text).toContain('Total $158.20');
+    expect(text).toContain('End of memo');
+    expect(text).not.toContain('Document template');
+  }
 });

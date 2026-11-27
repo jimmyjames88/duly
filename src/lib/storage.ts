@@ -1,16 +1,20 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
-  balance, calculate, initialDefaults, mergeBackups, numberKey, paidTotal, paymentCents,
-  readBackup, requireText, stable, validDate, validateDefaults, validateInvoice,
+  balance, calculate, defaultsDiffer, initialDefaults, mergeBackups, numberKey, paidTotal, paymentCents,
+  readBackup, readStoredSettings, requireText, stable, validDate, validateDefaults, validateInvoice,
   type Backup, type Defaults, type DefaultsSource, type Invoice, type InvoiceFields, type Receipt,
 } from './documents';
+import { defaultDocumentTemplate, readDocumentTemplate, type DocumentTemplate } from './document-templates';
 import { isTauri } from './host';
+import { readLogo, type Logo } from './logos';
 
 interface DocumentDB extends DBSchema {
   invoices: { key: string; value: Invoice; indexes: { number: string } };
   receipts: { key: string; value: Receipt; indexes: { number: string; invoiceId: string } };
-  settings: { key: string; value: Defaults };
+  settings: { key: string; value: StoredSettings };
 }
+
+type StoredSettings = Defaults & { logo?: Logo; documentTemplate?: DocumentTemplate };
 
 /** Backend-agnostic contract for persisting invoices, receipts, and defaults. */
 export interface DocumentStorage {
@@ -22,7 +26,7 @@ export interface DocumentStorage {
   }): Promise<Receipt>;
   deleteInvoice(id: string): Promise<void>;
   deleteReceipt(id: string): Promise<void>;
-  saveDefaults(defaults: Defaults): Promise<void>;
+  saveSettings(defaults: Defaults, template: DocumentTemplate, businessLogo?: Logo): Promise<void>;
   restore(backup: unknown, mode: 'merge' | 'replace', expectedLocal?: string, defaults?: RestoreDefaults): Promise<void>;
   /** Human-readable persistence description, or undefined to use browser persistence messaging. */
   persistenceLabel?(): string;
@@ -31,6 +35,16 @@ export interface DocumentStorage {
 export interface RestoreDefaults {
   expected: Defaults;
   source?: DefaultsSource;
+  expectedLogo?: Logo;
+  logoSource?: DefaultsSource;
+  expectedDocumentTemplate?: DocumentTemplate;
+}
+
+// Keep the existing on-disk settings shape so the native transaction can compare and save it atomically.
+export function storedSettings(defaults: Defaults, businessLogo?: Logo, documentTemplate?: DocumentTemplate): StoredSettings {
+  const logo = readLogo(businessLogo);
+  return { ...validateDefaults(defaults), ...(logo ? { logo } : {}),
+    ...(documentTemplate === undefined ? {} : { documentTemplate: readDocumentTemplate(documentTemplate) }) };
 }
 
 export function prepareRestore(local: Backup, incoming: Backup, mode: 'merge' | 'replace',
@@ -38,15 +52,25 @@ export function prepareRestore(local: Backup, incoming: Backup, mode: 'merge' | 
   if (mode === 'replace' && stable(local) !== expectedLocal) {
     throw new Error('Local records changed since the pre-restore backup. Try again.');
   }
-  if (defaults && stable(local.defaults) !== stable(defaults.expected)) {
+  if (defaults && (stable(local.defaults) !== stable(defaults.expected) ||
+    (local.documentTemplate ?? defaultDocumentTemplate) !== (defaults.expectedDocumentTemplate ?? defaultDocumentTemplate))) {
     throw new Error('Local defaults changed after upload. Close the dialog and upload the backup again.');
   }
-  if (mode === 'merge') return mergeBackups(local, incoming, defaults?.source);
-  if (defaults?.source === 'local') return { ...incoming, defaults: local.defaults };
-  if (!defaults?.source && stable(local.defaults) !== stable(incoming.defaults)) {
+  if (defaults && stable(local.businessLogo) !== stable(defaults.expectedLogo)) {
+    throw new Error('The business logo changed after upload. Close the dialog and upload the backup again.');
+  }
+  if (mode === 'merge') return mergeBackups(local, incoming, defaults?.source, defaults?.logoSource);
+  if (!defaults?.source && defaultsDiffer(local, incoming)) {
     throw new Error('Saved defaults conflict. Choose which defaults to use before importing.');
   }
-  return incoming;
+  if (!defaults?.logoSource && stable(local.businessLogo) !== stable(incoming.businessLogo)) {
+    throw new Error('Business logos differ. Choose which logo to use before importing.');
+  }
+  const { businessLogo: incomingLogo, documentTemplate: incomingTemplate, ...records } = incoming;
+  const businessLogo = defaults?.logoSource === 'local' ? local.businessLogo : incomingLogo;
+  const documentTemplate = defaults?.source === 'backup' ? incomingTemplate ?? local.documentTemplate : local.documentTemplate;
+  return { ...records, defaults: defaults?.source === 'local' ? local.defaults : incoming.defaults,
+    ...(businessLogo ? { businessLogo } : {}), ...(documentTemplate === undefined ? {} : { documentTemplate }) };
 }
 
 /** Opens the storage backend for the current host: SQLite inside Tauri, IndexedDB in browsers. */
@@ -106,7 +130,7 @@ export class DocumentStore implements DocumentStorage {
       tx.objectStore('settings').get('defaults'),
     ]);
     await tx.done;
-    return { version: 1, invoices, receipts, defaults: validateDefaults(defaults ?? initialDefaults) };
+    return { version: 1, invoices, receipts, ...readStoredSettings(defaults ?? initialDefaults) };
   }
 
   async save(fields: InvoiceFields, id?: string, expectedUpdatedAt?: string): Promise<Invoice> {
@@ -184,8 +208,8 @@ export class DocumentStore implements DocumentStorage {
     await this.db.delete('receipts', id);
   }
 
-  async saveDefaults(defaults: Defaults): Promise<void> {
-    await this.db.put('settings', validateDefaults(defaults), 'defaults');
+  async saveSettings(defaults: Defaults, template: DocumentTemplate, businessLogo?: Logo): Promise<void> {
+    await this.db.put('settings', storedSettings(defaults, businessLogo, template), 'defaults');
   }
 
   async restore(backup: unknown, mode: 'merge' | 'replace', expectedLocal?: string, defaults?: RestoreDefaults): Promise<void> {
@@ -196,7 +220,7 @@ export class DocumentStore implements DocumentStorage {
         version: 1,
         invoices: await tx.objectStore('invoices').getAll(),
         receipts: await tx.objectStore('receipts').getAll(),
-        defaults: validateDefaults((await tx.objectStore('settings').get('defaults')) ?? initialDefaults),
+        ...readStoredSettings((await tx.objectStore('settings').get('defaults')) ?? initialDefaults),
       };
       const result = prepareRestore(local, incoming, mode, expectedLocal, defaults);
       await tx.objectStore('invoices').clear();
@@ -204,7 +228,7 @@ export class DocumentStore implements DocumentStorage {
       await tx.objectStore('settings').clear();
       for (const invoice of result.invoices) await tx.objectStore('invoices').add(invoice);
       for (const receipt of result.receipts) await tx.objectStore('receipts').add(receipt);
-      await tx.objectStore('settings').put(result.defaults, 'defaults');
+      await tx.objectStore('settings').put(storedSettings(result.defaults, result.businessLogo, result.documentTemplate), 'defaults');
       await tx.done;
     } catch (error) {
       return failTransaction(tx, error);

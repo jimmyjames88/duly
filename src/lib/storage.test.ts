@@ -20,6 +20,7 @@ describe('transactional document storage', () => {
     legacyConnection.close();
     const saved = await store.all();
     expect(saved.defaults).toEqual({ ...initialDefaults, from: 'Legacy business', taxRate: '5' });
+    expect(saved.documentTemplate).toBe('classic');
     await store.restore({
       ...sampleBackup(), defaults: { from: 'Legacy business', taxRate: '5' },
     }, 'merge');
@@ -89,7 +90,7 @@ describe('transactional document storage', () => {
       id: 'orphan',
     }] }, 'replace', stable(before))).rejects.toThrow();
     expect(await store.all()).toEqual(before);
-    await store.saveDefaults({ ...initialDefaults, from: 'New business', taxRate: '5' });
+    await store.saveSettings({ ...initialDefaults, from: 'New business', taxRate: '5' }, 'classic');
     await expect(store.restore(sampleBackup(), 'replace', stable(before))).rejects.toThrow('changed');
     expect((await store.all()).defaults.from).toBe('New business');
   });
@@ -113,14 +114,37 @@ describe('transactional document storage', () => {
     const backup = sampleBackup();
     backup.defaults.from = 'Backup business';
     const before = await store.all();
-    await store.saveDefaults({ ...initialDefaults, from: 'Updated locally' });
+    await store.saveSettings({ ...initialDefaults, from: 'Updated locally' }, 'classic');
     const local = await store.all();
     await expect(store.restore(backup, 'merge', undefined, { expected: before.defaults, source: 'backup' }))
       .rejects.toThrow('Local defaults changed');
     expect(await store.all()).toEqual(local);
     await store.restore(backup, 'merge', undefined, { expected: local.defaults, source: 'backup' });
-    expect(await store.all()).toEqual(backup);
-    await store.restore(before, 'replace', stable(backup), { expected: backup.defaults, source: 'local' });
+    const restored = { ...backup, documentTemplate: 'classic' };
+    expect(await store.all()).toEqual(restored);
+    await store.restore(before, 'replace', stable(restored), { expected: backup.defaults, source: 'local' });
     expect(await store.all()).toEqual({ ...before, defaults: backup.defaults });
+  });
+
+  it.each(['merge', 'replace'] as const)('includes the document template in the existing %s defaults choice', async (mode) => {
+    const before = await store.all();
+    const incoming = { ...before, documentTemplate: 'minimal' };
+    await store.saveSettings(before.defaults, 'modern');
+    const local = await store.all();
+    expect(local.documentTemplate).toBe('modern');
+    expect(readBackup(JSON.parse(JSON.stringify(local)))).toEqual(local);
+    const expected = mode === 'replace' ? stable(local) : undefined;
+    const settings = { expected: local.defaults, expectedDocumentTemplate: local.documentTemplate };
+    await expect(store.restore(incoming, mode, expected)).rejects.toThrow('Saved defaults conflict');
+    await expect(store.restore(incoming, mode, expected, { ...settings, expectedDocumentTemplate: 'classic', source: 'backup' }))
+      .rejects.toThrow('Local defaults changed');
+    expect(await store.all()).toEqual(local);
+    await store.restore(incoming, mode, expected, { ...settings, source: 'local' });
+    expect(await store.all()).toEqual(local);
+    const legacy = { ...incoming, documentTemplate: undefined };
+    await store.restore(legacy, mode, expected, { ...settings, source: 'backup' });
+    expect(await store.all()).toEqual(local);
+    await store.restore(incoming, mode, expected, { ...settings, source: 'backup' });
+    expect(await store.all()).toEqual(incoming);
   });
 });

@@ -4,8 +4,20 @@ import {
   type ExpenseItem,
 } from './documents';
 import { sampleBackup, sampleInvoice, sampleLogo } from './test-fixtures';
+import { calculatePreview } from './preview';
 
 const expense: ExpenseItem = { kind: 'expense', description: 'Parking', subtotal: '5.00', tax: '0.25' };
+
+it('accepts the available template IDs in version-1 backups and rejects unsupported values', () => {
+  const legacy = sampleBackup();
+  expect(readBackup(legacy)).not.toHaveProperty('documentTemplate');
+  for (const documentTemplate of ['classic', 'modern', 'minimal']) {
+    expect(readBackup({ ...legacy, documentTemplate })).toEqual({ ...legacy, documentTemplate });
+  }
+  for (const documentTemplate of ['unknown', null]) {
+    expect(() => readBackup({ ...legacy, documentTemplate })).toThrow('Unrecognized document template');
+  }
+});
 
 describe('invoice calculations', () => {
   it('rounds each fractional line half up, then tax on the rounded subtotal', () => {
@@ -19,6 +31,27 @@ describe('invoice calculations', () => {
   it('handles partial payments and overpayment credit without clamping', () => {
     expect(balance(sampleInvoice(), [{ amount: 4000 }])).toBe(7300);
     expect(balance(sampleInvoice(), [{ amount: 12000 }])).toBe(-700);
+  });
+
+  it('calculates live and saved totals for line-item decimals without a leading zero', () => {
+    const backup = sampleBackup();
+    const invoice = backup.invoices[0]!;
+    invoice.items = [
+      { description: 'Consulting', quantity: '.5', price: '.99' },
+      { ...expense, subtotal: '.99', tax: '.07' },
+    ];
+    const totals = { lines: [50, 106], subtotal: 149, tax: 14, total: 163 };
+    expect(calculatePreview(invoice)).toEqual({
+      totals, lines: [{ text: '$0.50', error: '' }, { text: '$1.06', error: '' }], error: '',
+    });
+    expect(calculate(readBackup(backup).invoices[0]!.items, invoice.taxRate)).toEqual(totals);
+  });
+
+  it('still rejects incomplete or overly precise line-item decimals', () => {
+    expect(() => calculate([{ ...expense, subtotal: '.' }], '0')).toThrow('Expense subtotal');
+    expect(() => calculate([{ ...expense, tax: '.001' }], '0')).toThrow('Expense tax');
+    expect(() => calculate([{ description: 'Consulting', quantity: '.0', price: '.99' }], '0')).toThrow('Quantity');
+    expect(() => calculate([{ description: 'Consulting', quantity: '.5', price: '.1234567' }], '0')).toThrow('Unit price');
   });
 
   it('adds expense tax once, independent of the rate on regular items', () => {
@@ -63,25 +96,25 @@ describe('backup validation and merge', () => {
     expect(restored.invoices[0]).not.toHaveProperty('logo');
   });
 
-  it('copies multiline defaults and branding into new invoices and preserves them in backups', () => {
+  it('copies multiline defaults without branding new invoices and reads legacy backup branding', () => {
+    const logo = sampleLogo();
     const defaults = {
       ...initialDefaults, paymentMethod: 'Interac\nPayment instructions', memo: 'Thank you\nAdditional note',
-      logo: sampleLogo(),
     };
     const invoice = newInvoice(defaults);
     expect(invoice.paymentMethod).toBe(defaults.paymentMethod);
     expect(invoice.memo).toBe(defaults.memo);
-    expect(invoice.logo).toEqual(defaults.logo);
-    expect(invoice.logo).not.toBe(defaults.logo);
+    expect(invoice.logo).toBeUndefined();
     const backup = sampleBackup();
     backup.defaults = defaults;
     backup.invoices[0] = { ...sampleInvoice(), ...invoice, number: 'INV-1', billTo: 'Client', from: 'Business',
       items: sampleInvoice().items };
     expect(readBackup(JSON.parse(JSON.stringify(backup)))).toEqual(backup);
-    const badLogo = { ...backup, defaults: { ...defaults, logo: { ...defaults.logo, width: 99 } } };
+    expect(readBackup({ ...backup, defaults: { ...defaults, logo } })).toEqual({ ...backup, businessLogo: logo });
+    const badLogo = { ...backup, businessLogo: { ...logo, width: 99 } };
     expect(() => readBackup(badLogo)).toThrow('invalid PNG dimensions');
     expect(() => readBackup({ ...backup, defaults: { ...defaults, logo: {
-      ...defaults.logo, data: 'https://example.com/logo.png',
+      ...logo, data: 'https://example.com/logo.png',
     } } })).toThrow('Stored logo');
   });
 
