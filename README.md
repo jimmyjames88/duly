@@ -251,6 +251,21 @@ responsive layout. Stop the development server when finished.
 They also cover Vue-bound row removal and live totals, reverted draft edits,
 failed-save draft retention, native dialog reopening after Escape, and importing
 original version-1 backups with legacy defaults.
+### Seed development data
+
+Run `npm run seed` to generate `duly-demo-backup.json` with 50 Faker-generated
+invoices and 0–3 payment receipts per invoice. The fixed seed makes the same
+data reproducible across runs.
+The script doesn't write to your browser or Tauri database. In Duly, open
+**Backup & restore**, upload the file, and choose **Merge**. If prompted,
+choose **Keep current defaults** to leave your business settings unchanged.
+Merging the same unchanged demo records again skips duplicates.
+
+The default output file is Git-ignored. To write to a different path, run
+`npm run seed -- <output-path>`. To replace the existing demo backup, run
+`npm run seed -- --overwrite`. This replaces only the output file, not any
+records already imported into Duly.
+
 
 Unit tests cover cent rounding, invalid data, uniqueness, stale writes, and
 transaction failures.

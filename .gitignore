@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 test-results
+/duly-demo-backup.json
 playwright-report
 /src-tauri/
 
