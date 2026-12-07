@@ -670,7 +670,7 @@ test('tabs from the last remove button into a new regular line item', async ({ p
   await rows.last().getByRole('button', { name: 'Remove item' }).press('Tab');
   await expect(page.locator('[name="taxRate"]')).toBeFocused();
   await expect(rows).toHaveCount(2);
-  await expect(rows.last().getByRole('textbox', { name: 'Item price' })).toHaveValue('1');
+  await expect(rows.last().getByRole('textbox', { name: 'Item price' })).toHaveValue('$1.00');
 
   await page.getByRole('button', { name: '+ Add expense' }).click();
   const expenseDescription = rows.last().getByRole('textbox', { name: 'Expense description' });
@@ -720,20 +720,31 @@ test('allows only digits and one decimal point when typing a unit price', async 
   await expect(price).toHaveValue('1.3');
 });
 
-test('adds a leading zero when leaving line-item decimal fields', async ({ page }) => {
+test('formats line-item amounts as CAD on blur and restores raw decimals for editing', async ({ page }) => {
   await openApp(page);
   await page.getByRole('button', { name: '+ Add expense', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Expense subtotal' })).toHaveValue('');
+  await expect(page.getByRole('textbox', { name: 'Expense tax' })).toHaveValue('$0.00');
   for (const [name, entered, formatted] of [
     ['Item quantity', '.5', '0.5'],
-    ['Item price', '.99', '0.99'],
-    ['Expense subtotal', '.99', '0.99'],
-    ['Expense tax', '.07', '0.07'],
+    ['Item price', '1234.567891', '$1,234.567891'],
+    ['Expense subtotal', '1234.5', '$1,234.50'],
+    ['Expense tax', '.07', '$0.07'],
   ] as const) {
     const field = page.getByRole('textbox', { name, exact: true });
     await field.fill(entered);
     await field.press('Tab');
     await expect(field).toHaveValue(formatted);
+    if (name !== 'Item quantity') {
+      await field.focus();
+      await expect(field).toHaveValue(entered);
+      await field.blur();
+    }
   }
+  const rows = page.locator('#preview-items tr');
+  await expect(rows.first().getByRole('cell').nth(2)).toHaveText('$1,234.567891');
+  await expect(rows.last()).toContainText('Subtotal: $1,234.50');
+  await expect(rows.last()).toContainText('Tax: $0.07');
 });
 
 test('expenses use their entered tax and survive saving, receipt snapshots, printing, and backup restore', async ({ page }) => {
@@ -746,16 +757,26 @@ test('expenses use their entered tax and survive saving, receipt snapshots, prin
   await page.getByRole('textbox', { name: 'Expense subtotal' }).fill('5.00');
   const expenseTax = page.getByRole('textbox', { name: 'Expense tax' });
   await expenseTax.fill('0.251');
+  await expenseTax.blur();
+  await expect(expenseTax).toHaveValue('0.251');
   await expect(page.locator('#calculation-error')).toContainText('Expense tax');
   await expect(page.locator('#preview-total')).toHaveText('--');
   await expenseTax.fill('0.25');
   const row = page.getByRole('row').filter({ hasText: 'Client parking' });
+  await expect(row).toContainText('Subtotal: $5.00');
+  await expect(row).toContainText('Tax: $0.25');
   await expect(row).toContainText('$5.25');
   await expect(page.locator('#preview-subtotal')).toHaveText('$105.00');
   await expect(page.locator('#preview-tax')).toHaveText('$13.25');
   await expect(page.locator('#preview-total')).toHaveText('$118.25');
   await page.getByRole('button', { name: 'Save invoice', exact: true }).click();
   await expect(page.locator('#notice')).toHaveText('Invoice saved locally.');
+  const price = page.getByRole('textbox', { name: 'Item price', exact: true });
+  await price.focus();
+  await price.blur();
+  const [printedInvoice] = await pdfPages(await printDocument(page, 'Print invoice', 'INV-1'));
+  expect(printedInvoice).toContain('Design consultation 2.5 $40.00 $100.00');
+  expect(printedInvoice).toContain('Subtotal: $5.00 Tax: $0.25 $5.25');
   await payment(page, 'REC-EXP', '40');
   await expect(page.locator('#balance-badge')).toHaveText('Balance: $78.25');
 
@@ -770,16 +791,17 @@ test('expenses use their entered tax and survive saving, receipt snapshots, prin
   await download(page, '#replace-backup');
   await expect(page.locator('#notice')).toContainText('All local records replaced.');
   await page.locator('#history button').click();
-  await expect(expenseTax).toHaveValue('1.00');
+  await expect(expenseTax).toHaveValue('$1.00');
   await expect(page.locator('#preview-total')).toHaveText('$119.00');
   await page.getByRole('button', { name: 'View receipt REC-EXP' }).click();
-  await expect(row).toContainText('Tax: 0.25');
+  await expect(row).toContainText('Tax: $0.25');
   const summary = page.getByRole('region', { name: 'Payment summary' });
   await expect(summary).toContainText('$40.00');
   await expect(summary).toContainText('$78.25');
   const [printed] = await pdfPages(await printDocument(page, 'Print receipt', 'REC-EXP'));
   expect(printed).toContain('Client parking');
-  expect(printed).toContain('Subtotal: 5.00 Tax: 0.25 $5.25');
+  expect(printed).toContain('Design consultation 2.5 $40.00 $100.00');
+  expect(printed).toContain('Subtotal: $5.00 Tax: $0.25 $5.25');
   expect(printed).toContain('Balance due: $78.25');
   expect(printed).toContain('Interac');
   expect(printed).toContain('Merci de votre confiance.');

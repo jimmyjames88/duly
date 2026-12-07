@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  balance, calculate, initialDefaults, mergeBackups, newInvoice, paymentCents, readBackup, validDate,
+  balance, calculate, formatCurrencyInput, initialDefaults, mergeBackups, newInvoice, paymentCents, readBackup, validDate,
   type ExpenseItem,
 } from './documents';
 import { sampleBackup, sampleInvoice, sampleLogo } from './test-fixtures';
@@ -20,6 +20,13 @@ it('accepts the available template IDs in version-1 backups and rejects unsuppor
 });
 
 describe('invoice calculations', () => {
+  it('formats CAD amounts without losing fractional-cent precision or masking invalid decimals', () => {
+    expect(formatCurrencyInput('999999999999.999999', 6)).toBe('$999,999,999,999.999999');
+    expect(formatCurrencyInput('.7', 2)).toBe('$0.70');
+    expect(formatCurrencyInput('1.001', 2)).toBeUndefined();
+    expect(formatCurrencyInput('', 6)).toBeUndefined();
+  });
+
   it('rounds each fractional line half up, then tax on the rounded subtotal', () => {
     expect(calculate([
       { description: 'First', quantity: '0.5', price: '0.01' },

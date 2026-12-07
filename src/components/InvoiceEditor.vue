@@ -99,12 +99,12 @@ function removeItem(index: number): void {
               <UiTextarea v-model="item.description" compact label-class="[@media_screen_and_(max-width:700px)]:col-span-full"
                 :label="item.kind === 'expense' ? 'Expense description' : 'Description'" data-field="description" required maxlength="10000" :aria-label="item.kind === 'expense' ? 'Expense description' : 'Item description'" />
               <template v-if="item.kind === 'expense'">
-                <UiTextField v-model="item.subtotal" label="Subtotal" compact leading-zero inputmode="decimal" required aria-label="Expense subtotal" />
-                <UiTextField v-model="item.tax" label="Tax" compact leading-zero inputmode="decimal" required aria-label="Expense tax" />
+                <UiTextField v-model="item.subtotal" label="Subtotal" compact :currency-precision="2" inputmode="decimal" required aria-label="Expense subtotal" />
+                <UiTextField v-model="item.tax" label="Tax" compact :currency-precision="2" inputmode="decimal" required aria-label="Expense tax" />
               </template>
               <template v-else>
                 <UiTextField v-model="item.quantity" label="Quantity" compact leading-zero data-field="quantity" inputmode="decimal" required aria-label="Item quantity" />
-                <UiTextField v-model="item.price" label="Price" compact leading-zero decimal-keys-only data-field="price" inputmode="decimal" required aria-label="Item price" />
+                <UiTextField v-model="item.price" label="Price" compact :currency-precision="6" decimal-keys-only data-field="price" inputmode="decimal" required aria-label="Item price" />
               </template>
               <label class="block min-w-0 text-[.7rem] font-semibold">Line total<output class="block pt-[.9rem] text-[.82rem] wrap-anywhere" :title="preview.lines[index]?.error || undefined">{{ preview.lines[index]?.text }}</output></label>
               <UiButton compact class="mt-[21px]" data-remove :aria-label="item.kind === 'expense' ? 'Remove expense' : 'Remove item'"

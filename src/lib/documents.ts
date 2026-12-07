@@ -3,6 +3,7 @@ import { defaultDocumentTemplate, readDocumentTemplate, type DocumentTemplate } 
 import { readLogo, type Logo } from './logos';
 
 const ExactDecimal = Decimal.clone({ precision: 40 });
+const cad = new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD' });
 
 interface StandardItem {
   kind?: never;
@@ -103,11 +104,15 @@ export function validDate(value: unknown, label: string): string {
   return date;
 }
 
-function decimal(value: unknown, label: string, positive = false, precision: 2 | 6 = 6): Decimal {
+function isDecimal(value: unknown, precision: 2 | 6): value is string {
   const pattern = precision === 2
     ? /^(?:\d{1,12}|\d{0,12}\.\d{1,2})$/
     : /^(?:\d{1,12}|\d{0,12}\.\d{1,6})$/;
-  if (typeof value !== 'string' || !pattern.test(value)) {
+  return typeof value === 'string' && pattern.test(value);
+}
+
+function decimal(value: unknown, label: string, positive = false, precision: 2 | 6 = 6): Decimal {
+  if (!isDecimal(value, precision)) {
     throw new Error(`${label} must be a nonnegative decimal with at most ${precision === 2 ? 'two' : 'six'} decimal places.`);
   }
   const result = new ExactDecimal(value);
@@ -186,7 +191,17 @@ export function balance(invoice: Invoice, receipts: Pick<Receipt, 'amount'>[]): 
 }
 
 export function money(value: number): string {
-  return new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD' }).format(value / 100);
+  return cad.format(value / 100);
+}
+
+export function formatCurrencyInput(value: string, precision: 2 | 6): string | undefined {
+  if (!isDecimal(value, precision)) return undefined;
+  const [whole, fraction = ''] = value.split('.');
+  // Keep fractional-cent digits exact, even for prices too large for a JS number to preserve them.
+  const digits = fraction.replace(/0+$/, '').padEnd(2, '0');
+  return cad.formatToParts(Number(whole))
+    .map((part) => part.type === 'fraction' ? digits : part.value)
+    .join('');
 }
 
 export function today(): string {

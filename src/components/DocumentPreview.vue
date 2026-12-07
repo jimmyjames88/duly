@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { DocumentTemplate } from '../lib/document-templates';
-import { money, type InvoiceFields, type Receipt } from '../lib/documents';
+import { formatCurrencyInput, money, type InvoiceFields, type Receipt } from '../lib/documents';
 import type { Logo } from '../lib/logos';
 import type { PreviewState } from '../lib/preview';
 import DocumentTotals from './DocumentTotals.vue';
@@ -89,8 +89,8 @@ const cell = 'border-b border-[#e9ece6] px-[5px] py-2.5 text-right wrap-anywhere
         <tbody id="preview-items">
           <tr v-for="(item, index) in invoice.items" :key="index" class="print:break-inside-avoid">
             <td :class="cell" class="whitespace-pre-wrap first:text-left"><template v-if="item.kind === 'expense'"><strong>Expense</strong><br /></template>{{ item.description || (item.kind === 'expense' ? 'Expense description' : 'Item description') }}</td>
-            <td v-if="item.kind === 'expense'" :class="cell" colspan="2">Subtotal: {{ item.subtotal || '--' }}<br />Tax: {{ item.tax || '--' }}</td>
-            <template v-else><td :class="cell">{{ item.quantity }}</td><td :class="cell">{{ item.price }}</td></template>
+            <td v-if="item.kind === 'expense'" :class="cell" colspan="2">Subtotal: {{ formatCurrencyInput(item.subtotal, 2) ?? '--' }}<br />Tax: {{ formatCurrencyInput(item.tax, 2) ?? '--' }}</td>
+            <template v-else><td :class="cell">{{ item.quantity }}</td><td :class="cell">{{ formatCurrencyInput(item.price, 6) ?? '--' }}</td></template>
             <td :class="cell" :title="receipt ? undefined : preview.lines[index]?.error || undefined">
               {{ receipt ? money(receipt.totals.lines[index]!) : preview.lines[index]?.text }}
             </td>

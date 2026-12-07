@@ -139,8 +139,10 @@ IndexedDB boundaries so Vue proxies are never persisted.
 1. Enter an invoice number, dates, multiline From/Bill to details, and line
    items. Use **Add expense** to enter a description, subtotal, and the actual
    expense tax (enter `0` if none); the row total is calculated for you. The
-   invoice tax rate applies only to regular items. Add optional payment
-   instructions and a memo.
+   invoice tax rate applies only to regular items. Unit prices and expense
+   amounts display as CAD when you leave the field and in previews and printouts.
+   Unit prices retain any fractional-cent precision you enter. Add optional
+   payment instructions and a memo.
 2. **Save invoice** explicitly. Unsaved changes are marked, and printing and
    payment recording are disabled until the invoice is saved.
 3. **Print invoice** opens the print dialog for the US Letter document. Choose
