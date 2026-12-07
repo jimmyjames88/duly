@@ -278,15 +278,21 @@ test('prints saved invoices and immutable receipt snapshots without workspace co
   await expect(page.locator('[data-receipt-row]').first()).toContainText('Invoice INV-1');
 
   await page.getByRole('button', { name: 'View receipt REC-1', exact: true }).click();
+  const summary = page.getByRole('region', { name: 'Payment summary' });
+  await expect(summary.getByText('Previous payments:', { exact: true })).toHaveCount(0);
   const [receiptText] = await pdfPages(await printDocument(page, 'Print receipt', 'REC-1'));
   expect(receiptText).toContain('Invoice reference: INV-1');
   expect(receiptText).toContain('Atelier Érable');
   expect(receiptText).toContain('Payment amount: $40.00');
+  expect(receiptText).not.toContain('Previous payments:');
   expect(receiptText).toContain('Balance due: $73.00');
   expect(receiptText).toContain('Merci de votre confiance.');
   expect(receiptText).not.toContain('INV-EDITED');
   await page.getByRole('button', { name: 'View receipt REC-2', exact: true }).click();
+  await expect(summary).toContainText(/Previous payments:\s*\$40\.00/);
   await expect(page.locator('[data-document]')).toContainText(/Credit after this payment:\s*\$7\.00/);
+  const [secondReceiptText] = await pdfPages(await printDocument(page, 'Print receipt', 'REC-2'));
+  expect(secondReceiptText).toContain('Previous payments: $40.00');
   await page.getByRole('button', { name: 'Back to invoice' }).click();
   const [invoiceText] = await pdfPages(await printDocument(page, 'Print invoice', 'INV-EDITED'));
   expect(invoiceText).toContain('Total $113.00');

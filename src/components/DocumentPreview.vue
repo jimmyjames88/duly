@@ -106,7 +106,7 @@ const cell = 'border-b border-[#e9ece6] px-[5px] py-2.5 text-right wrap-anywhere
             <dt>Payment amount:</dt>
             <dd class="tabular-nums">{{ money(receipt.amount) }}</dd>
           </div>
-          <div class="flex flex-wrap justify-between gap-x-4 gap-y-1 text-muted">
+          <div v-if="receipt.paidBefore > 0" class="flex flex-wrap justify-between gap-x-4 gap-y-1 text-muted">
             <dt>Previous payments:</dt>
             <dd class="tabular-nums">{{ money(receipt.paidBefore) }}</dd>
           </div>

@@ -159,6 +159,8 @@ with invoices, so changing a displayed invoice number does not break that link.
 
 Partial payments and multiple receipts are supported. Current balance is the
 latest invoice total minus its saved payments; overpayment is shown as credit.
+The **Previous payments** line appears on a receipt only if the invoice had
+already received a payment when that receipt was recorded.
 Editing an invoice can change the current balance, but **never changes existing
 receipt snapshots**. Printed receipts preserve the invoice details and payment-time
 balance recorded when that payment was saved.
