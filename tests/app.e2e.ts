@@ -86,7 +86,7 @@ async function pdfPages(bytes: Buffer, titleInsetPx = 0): Promise<string[]> {
       expect(viewport.height).toBeCloseTo(792);
       const content = await page.getTextContent();
       if (index === 1) {
-        const title = content.items.find((item) => 'str' in item && /^(INVOICE|PAYMENT RECEIPT)$/.test(item.str));
+        const title = content.items.find((item) => 'str' in item && /^(INVOICE|RECEIPT)$/.test(item.str));
         if (!title || !('transform' in title)) throw new Error('The printable document title is missing.');
         expect(Math.abs(title.transform[4] - (43.2 + titleInsetPx * .75))).toBeLessThan(1);
       }
@@ -400,7 +400,7 @@ test('switches the global template only in settings and prints existing document
   await expect(templatePicker).toHaveCount(0);
   await chooseTemplate(page, 'minimal', 'modern');
   const minimal = await metadata.boundingBox();
-  const minimalTitle = await article.getByRole('heading', { name: 'PAYMENT RECEIPT', exact: true }).boundingBox();
+  const minimalTitle = await article.getByRole('heading', { name: 'RECEIPT', exact: true }).boundingBox();
   expect(minimal!.y).toBeGreaterThan(minimalTitle!.y + minimalTitle!.height);
   const metadataCells = await metadata.locator(':scope > div').all();
   const [number, paymentDate, reference] = await Promise.all(metadataCells.map((cell) => cell.boundingBox()));

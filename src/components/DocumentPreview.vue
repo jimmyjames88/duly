@@ -58,7 +58,7 @@ const cell = 'border-b border-[#e9ece6] px-[5px] py-2.5 text-right wrap-anywhere
       class="border border-[#e1e5dd] bg-white px-7 py-8 text-[.8rem] wrap-anywhere shadow-[0_4px_22px_#223b3d09] [@media_screen]:min-h-min [@media_screen_and_(max-width:1150px)]:max-w-[700px] [@media_screen_and_(max-width:700px)]:px-4 [@media_screen_and_(max-width:700px)]:py-6 print:min-h-0 print:border-0 print:p-0 print:shadow-none print:data-[printable=false]:hidden">
       <header class="masthead print:break-inside-avoid">
         <div class="document-brand flex items-start justify-between gap-3 print:break-inside-avoid">
-          <h2 class="document-title min-w-0 text-[1.65rem] font-bold tracking-[.04em]">{{ receipt ? 'PAYMENT RECEIPT' : 'INVOICE' }}</h2>
+          <h2 class="document-title min-w-0 text-[1.65rem] font-bold tracking-[.04em]">{{ receipt ? 'RECEIPT' : 'INVOICE' }}</h2>
           <img v-if="businessLogo" id="preview-logo" class="mb-1.5 block max-h-[85px] max-w-[min(150px,40%)] object-contain object-right" alt="Business logo" :src="businessLogo.data" @error="emit('logoError')" />
         </div>
         <template v-if="documentTemplate === 'classic'">
