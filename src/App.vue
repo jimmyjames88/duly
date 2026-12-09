@@ -9,7 +9,7 @@ import InvoiceEditor from './components/InvoiceEditor.vue';
 import DocumentPreview from './components/DocumentPreview.vue';
 import DocumentTemplatePicker from './components/DocumentTemplatePicker.vue';
 import {
-  balance, calculate, defaultsDiffer, initialDefaults, money, newInvoice, readBackup, stable, today,
+  balance, calculate, defaultsDiffer, initialDefaults, money, newInvoice, paidTotal, readBackup, stable, today,
   type Backup, type Defaults, type DefaultsSource, type Invoice, type InvoiceFields, type Receipt,
 } from './lib/documents';
 import { defaultDocumentTemplate, documentTemplates, type DocumentTemplate } from './lib/document-templates';
@@ -23,7 +23,8 @@ const data = shallowRef<Backup>({
   version: 1, invoices: [], receipts: [], defaults: { ...initialDefaults },
 });
 const selected = shallowRef<Invoice>();
-const activeReceipt = shallowRef<Receipt>();
+const activePreview = shallowRef<'invoice' | 'balance' | Receipt>('invoice');
+const activeReceipt = computed(() => typeof activePreview.value === 'object' ? activePreview.value : undefined);
 const draft = ref<InvoiceFields>(newInvoice(initialDefaults));
 const baseline = ref(stable(draft.value));
 const defaultsDraft = ref<Defaults>({ ...initialDefaults });
@@ -79,6 +80,19 @@ const logoOptions = computed(() => [
 const selectedReceipts = computed(() => data.value.receipts
   .filter((receipt) => receipt.invoiceId === selected.value?.id)
   .sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+const balanceCopy = computed(() => {
+  if (activePreview.value !== 'balance' || !selected.value || !selectedReceipts.value.length) return undefined;
+  const receipts = selectedReceipts.value;
+  return {
+    payments: receipts.map(({ id, number, date, amount }) => ({ id, number, date, amount }))
+      .sort((a, b) => a.date.localeCompare(b.date)),
+    paid: paidTotal(receipts),
+    outstanding: balance(selected.value, receipts),
+  };
+});
+watch(() => selectedReceipts.value.length, (count) => {
+  if (!count && activePreview.value === 'balance') activePreview.value = 'invoice';
+});
 const balanceBadge = computed(() => {
   if (!selected.value) return '';
   const current = data.value.invoices.find((invoice) => invoice.id === selected.value?.id);
@@ -102,7 +116,7 @@ const saveStatus = computed(() => saveState.value === 'saving' ? 'Saving...' :
   selected.value ? (persistenceManaged.value ? 'Saved on this device.' : 'Saved locally in this browser.') : 'Unsaved draft. Fill in the details and save.');
 
 watch(draft, () => {
-  activeReceipt.value = undefined;
+  activePreview.value = 'invoice';
   if (saveState.value === 'failed') saveState.value = 'normal';
 }, { deep: true, flush: 'sync' });
 
@@ -196,8 +210,11 @@ function printInvoice(): void {
     if (!current || stable(current) !== stable(saved)) {
       throw new Error('This invoice changed in another tab. Select it again from the list before printing.');
     }
+    const reviewed = balanceCopy.value;
     data.value = latest;
-    activeReceipt.value = undefined;
+    if (reviewed && stable(reviewed) !== stable(balanceCopy.value)) {
+      throw new Error('Payments changed since you opened this copy. Review the updated invoice before printing.');
+    }
     await printPreview();
   });
 }
@@ -222,8 +239,8 @@ function recordPayment(): void {
     message('Payment recorded. Its receipt snapshot is saved.');
   });
 }
-async function showReceipt(receipt?: Receipt): Promise<void> {
-  activeReceipt.value = receipt;
+async function showPreview(view: 'invoice' | 'balance' | Receipt): Promise<void> {
+  activePreview.value = view;
   await nextTick();
   document.getElementById('preview-heading')?.focus();
 }
@@ -244,7 +261,7 @@ function deleteReceipt(receipt: Receipt): void {
   if (!confirm(`Delete receipt ${receipt.number}? This changes the current balance but not existing copies. Create a new receipt to correct a payment.`)) return;
   void run(async () => {
     await database().deleteReceipt(receipt.id);
-    if (activeReceipt.value?.id === receipt.id) activeReceipt.value = undefined;
+    if (activeReceipt.value?.id === receipt.id) activePreview.value = 'invoice';
     await refresh();
     message('Receipt deleted. Existing copies are unchanged.');
   });
@@ -476,7 +493,7 @@ onUnmounted(() => {
                   <p class="my-1 text-copy leading-normal text-muted">{{ receipt.balanceAfter < 0 ? 'Credit' : 'Balance' }} after payment: {{ money(Math.abs(receipt.balanceAfter)) }}</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <UiButton :aria-label="`View receipt ${receipt.number}`" :disabled="disabled" @click="showReceipt(receipt)">View receipt</UiButton>
+                  <UiButton :aria-label="`View receipt ${receipt.number}`" :disabled="disabled" @click="showPreview(receipt)">View receipt</UiButton>
                   <UiButton variant="danger" :aria-label="`Delete receipt ${receipt.number}`" :disabled="disabled" @click="deleteReceipt(receipt)">Delete</UiButton>
                 </div>
               </div>
@@ -497,9 +514,10 @@ onUnmounted(() => {
           </section>
         </div>
         <DocumentPreview :draft="draft" :preview="preview" :receipt="activeReceipt" :invoice-printable="invoicePrintable"
+          :has-payments="!!selectedReceipts.length" :balance-copy="balanceCopy" @show-balance="showPreview('balance')"
           :business-logo="data.businessLogo" :document-template="documentTemplate"
           :disabled="disabled" :can-delete-invoice="!disabled && !!selected" @print-invoice="printInvoice"
-          @delete-invoice="deleteInvoice" @print-receipt="printReceipt" @show-invoice="showReceipt()" @logo-error="logoError" />
+          @delete-invoice="deleteInvoice" @print-receipt="printReceipt" @show-invoice="showPreview('invoice')" @logo-error="logoError" />
       </div>
     </main>
   </div>

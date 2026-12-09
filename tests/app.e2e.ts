@@ -317,6 +317,78 @@ test('prints saved invoices and immutable receipt snapshots without workspace co
   expect(errors).toEqual([]);
 });
 
+test('prints the current balance of one invoice across templates without issuing another invoice', async ({ page }) => {
+  await openApp(page);
+  await createInvoice(page);
+  const view = page.getByRole('button', { name: 'View current balance' });
+  const article = page.locator('[data-document]');
+  await expect(view).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Item price', exact: true }).fill('400');
+  await page.locator('[name="taxRate"]').fill('0');
+  await page.getByRole('button', { name: 'Save invoice', exact: true }).click();
+  await page.locator('[name="paymentDate"]').fill('2026-12-05');
+  await payment(page, 'REC-B', '350');
+  await page.locator('[name="paymentDate"]').fill('2026-12-01');
+  await payment(page, 'REC-A', '250');
+  await view.click();
+  await expect(page.getByRole('heading', { name: 'Current balance preview' })).toBeFocused();
+  for (const template of ['classic', 'modern', 'minimal'] as const) {
+    if (template !== 'classic') await chooseTemplate(page, template);
+    const [itemsStyle, paymentsStyle] = await article.getByRole('table').evaluateAll(tables => tables.map(table => {
+      const { fontSize, marginTop } = getComputedStyle(table);
+      const firstHeader = getComputedStyle(table.querySelector('th')!);
+      return { fontSize, marginTop, firstColumnWidth: firstHeader.width, firstColumnAlign: firstHeader.textAlign };
+    }));
+    expect(paymentsStyle).toEqual(itemsStyle);
+    await expect(article.locator('#preview-total')).toHaveCSS('font-weight', '400');
+    const [text] = await pdfPages(await printDocument(page, 'Print / Save PDF', 'INV-1'), template === 'modern' ? 21 : 0);
+    expect(text).toContain('Current balance');
+    expect(text).toContain('Due Date: 2026-12-25');
+    expect(text).toContain('Invoice total $1,000.00');
+    expect(text).toMatch(/2026-12-01 REC-A \$250\.00.*2026-12-05 REC-B \$350\.00/);
+    expect(text).toContain('Total paid: $600.00');
+    expect(text).toContain('Balance due: $400.00');
+  }
+  await payment(page, 'REC-C', '400');
+  await expect(article).toContainText(/Paid in full:\s*\$0\.00/);
+  await payment(page, 'REC-D', '10');
+  await expect(article).toContainText(/Credit balance:\s*\$10\.00/);
+  await expect(page.locator('#invoice-count')).toHaveText('1');
+  await page.locator('[name="memo"]').fill('Unsaved edit');
+  await expect(view).toBeDisabled();
+  await expect(article).not.toContainText('REC-B');
+  await page.locator('[name="memo"]').fill('Merci de votre confiance.');
+  await view.click();
+  await page.getByRole('button', { name: '+ New invoice' }).click();
+  await expect(article).not.toContainText('REC-B');
+  await expect(view).toHaveCount(0);
+});
+
+test('requires review before printing a current balance when another tab removes a payment', async ({ page, context }) => {
+  await openApp(page);
+  await createInvoice(page);
+  await payment(page, 'KEEP', '40');
+  await payment(page, 'REMOVE', '10');
+  await page.getByRole('button', { name: 'View current balance' }).click();
+  const other = await context.newPage();
+  await other.goto('/');
+  await other.locator('#history button').click();
+  other.on('dialog', (dialog) => dialog.accept());
+  await other.getByRole('button', { name: 'Delete receipt REMOVE' }).click();
+  await expect(other.locator('#balance-badge')).toHaveText('Balance: $73.00');
+  await page.evaluate(() => { window.print = () => { document.body.dataset.printed = 'stale'; }; });
+  await page.getByRole('button', { name: 'Print / Save PDF' }).click();
+  await expect(page.locator('#notice')).toContainText('Payments changed');
+  await expect(page.locator('body')).not.toHaveAttribute('data-printed', 'stale');
+  const [text] = await pdfPages(await printDocument(page, 'Print / Save PDF', 'INV-1'));
+  expect(text).toContain('Balance due: $73.00');
+  expect(text).not.toContain('REMOVE');
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Delete receipt KEEP' }).click();
+  await expect(page.getByRole('heading', { name: 'Live preview' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'View current balance' })).toHaveCount(0);
+});
+
 test('shows Due on Receipt on invoices with matching dates across all templates', async ({ page }) => {
   await openApp(page);
   await createInvoice(page);

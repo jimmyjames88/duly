@@ -12,13 +12,15 @@ const props = defineProps<{
   businessLogo?: Logo;
   preview: PreviewState;
   receipt?: Receipt;
+  hasPayments: boolean;
+  balanceCopy?: { payments: Pick<Receipt, 'id' | 'number' | 'date' | 'amount'>[]; paid: number; outstanding: number };
   documentTemplate: DocumentTemplate;
   invoicePrintable: boolean;
   canDeleteInvoice: boolean;
   disabled: boolean;
 }>();
 const emit = defineEmits<{
-  logoError: []; printInvoice: []; deleteInvoice: []; printReceipt: []; showInvoice: [];
+  logoError: []; printInvoice: []; deleteInvoice: []; printReceipt: []; showInvoice: []; showBalance: [];
 }>();
 const invoice = computed(() => props.receipt?.snapshot ?? props.draft);
 const hasExpenses = computed(() => invoice.value.items.some((item) => item.kind === 'expense'));
@@ -36,20 +38,23 @@ const dateDetails = computed(() => props.receipt ? [
 const taxLabel = computed(() => `Tax (${invoice.value.taxRate || '0'}%${hasExpenses.value ? ' on items + expense tax' : ''})`);
 const partyLabel = 'text-eyebrow font-bold tracking-[.14em] text-muted uppercase';
 const multiline = 'mt-1.5 mb-5 whitespace-pre-wrap wrap-anywhere [font:inherit]';
-const headerCell = 'border-y px-[5px] py-[9px] text-right font-bold print:border-y print:border-current print:bg-transparent print:text-inherit';
-const cell = 'border-b border-[#e9ece6] px-[5px] py-2.5 text-right wrap-anywhere';
+const documentTable = 'mt-4 w-full table-fixed border-collapse text-[.72rem]';
+const headerCell = 'border-y px-[5px] py-[9px] text-right font-bold first:w-[45%] first:text-left print:border-y print:border-current print:bg-transparent print:text-inherit';
+const cell = 'border-b border-[#e9ece6] px-[5px] py-2.5 text-right wrap-anywhere first:text-left';
 </script>
 
 <template>
   <section class="sticky top-5 [@media_screen_and_(max-width:1150px)]:static print:static" aria-labelledby="preview-heading">
     <div class="mb-3 flex flex-wrap items-center justify-between gap-2 print:hidden">
-      <h2 id="preview-heading" tabindex="-1" class="text-[.9rem] font-bold tracking-[-.02em]">{{ receipt ? 'Receipt preview' : 'Live preview' }}</h2>
-      <div v-if="receipt" class="flex flex-wrap gap-2">
+      <h2 id="preview-heading" tabindex="-1" class="text-[.9rem] font-bold tracking-[-.02em]">{{ receipt ? 'Receipt preview' : balanceCopy ? 'Current balance preview' : 'Live preview' }}</h2>
+      <div v-if="receipt || balanceCopy" class="flex flex-wrap gap-2">
         <UiButton :disabled="disabled" @click="emit('showInvoice')">Back to invoice</UiButton>
-        <UiButton :disabled="disabled" @click="emit('printReceipt')">Print receipt</UiButton>
+        <UiButton v-if="receipt" :disabled="disabled" @click="emit('printReceipt')">Print receipt</UiButton>
+        <UiButton v-else :disabled="disabled || !invoicePrintable" @click="emit('printInvoice')">Print / Save PDF</UiButton>
       </div>
       <div v-else id="preview-state" class="flex flex-wrap gap-2">
         <UiButton id="invoice-print" :disabled="disabled || !invoicePrintable" @click="emit('printInvoice')">Print invoice</UiButton>
+        <UiButton v-if="hasPayments" :disabled="disabled || !invoicePrintable" @click="emit('showBalance')">View current balance</UiButton>
         <UiButton id="delete-invoice" variant="danger" aria-label="Delete invoice" :disabled="!canDeleteInvoice" @click="emit('deleteInvoice')">Delete</UiButton>
       </div>
     </div>
@@ -58,7 +63,7 @@ const cell = 'border-b border-[#e9ece6] px-[5px] py-2.5 text-right wrap-anywhere
       class="border border-[#e1e5dd] bg-white px-7 py-8 text-[.8rem] wrap-anywhere shadow-[0_4px_22px_#223b3d09] [@media_screen]:min-h-min [@media_screen_and_(max-width:1150px)]:max-w-[700px] [@media_screen_and_(max-width:700px)]:px-4 [@media_screen_and_(max-width:700px)]:py-6 print:min-h-0 print:border-0 print:p-0 print:shadow-none print:data-[printable=false]:hidden">
       <header class="masthead print:break-inside-avoid">
         <div class="document-brand flex items-start justify-between gap-3 print:break-inside-avoid">
-          <h2 class="document-title min-w-0 text-[1.65rem] font-bold tracking-[.04em]">{{ receipt ? 'RECEIPT' : 'INVOICE' }}</h2>
+          <h2 class="document-title min-w-0 text-[1.65rem] font-bold tracking-[.04em]">{{ receipt ? 'RECEIPT' : 'INVOICE' }}<span v-if="balanceCopy" class="block text-copy font-semibold tracking-normal">Current balance</span></h2>
           <img v-if="businessLogo" id="preview-logo" class="mb-1.5 block max-h-[85px] max-w-[min(150px,40%)] object-contain object-right" alt="Business logo" :src="businessLogo.data" @error="emit('logoError')" />
         </div>
         <template v-if="documentTemplate === 'classic'">
@@ -84,11 +89,11 @@ const cell = 'border-b border-[#e9ece6] px-[5px] py-2.5 text-right wrap-anywhere
         <div><span :class="partyLabel">From</span><pre id="preview-from" :class="multiline">{{ invoice.from }}</pre></div>
         <div><span :class="partyLabel">Bill to</span><pre id="preview-billTo" :class="multiline">{{ invoice.billTo }}</pre></div>
       </div>
-      <table aria-label="Preview line items" class="mt-4 w-full table-fixed border-collapse text-[.72rem]">
-        <thead class="print:table-header-group"><tr class="print:break-inside-avoid"><th :class="headerCell" class="w-[45%] first:text-left">Description</th><th :class="headerCell">Qty</th><th :class="headerCell">{{ hasExpenses ? 'Price / expense' : 'Price' }}</th><th :class="headerCell">Total</th></tr></thead>
+      <table aria-label="Preview line items" :class="documentTable">
+        <thead class="print:table-header-group"><tr class="print:break-inside-avoid"><th :class="headerCell">Description</th><th :class="headerCell">Qty</th><th :class="headerCell">{{ hasExpenses ? 'Price / expense' : 'Price' }}</th><th :class="headerCell">Total</th></tr></thead>
         <tbody id="preview-items">
           <tr v-for="(item, index) in invoice.items" :key="index" class="print:break-inside-avoid">
-            <td :class="cell" class="whitespace-pre-wrap first:text-left"><template v-if="item.kind === 'expense'"><strong>Expense</strong><br /></template>{{ item.description || (item.kind === 'expense' ? 'Expense description' : 'Item description') }}</td>
+            <td :class="cell" class="whitespace-pre-wrap"><template v-if="item.kind === 'expense'"><strong>Expense</strong><br /></template>{{ item.description || (item.kind === 'expense' ? 'Expense description' : 'Item description') }}</td>
             <td v-if="item.kind === 'expense'" :class="cell" colspan="2">Subtotal: {{ formatCurrencyInput(item.subtotal, 2) ?? '--' }}<br />Tax: {{ formatCurrencyInput(item.tax, 2) ?? '--' }}</td>
             <template v-else><td :class="cell">{{ item.quantity }}</td><td :class="cell">{{ formatCurrencyInput(item.price, 6) ?? '--' }}</td></template>
             <td :class="cell" :title="receipt ? undefined : preview.lines[index]?.error || undefined">
@@ -97,7 +102,23 @@ const cell = 'border-b border-[#e9ece6] px-[5px] py-2.5 text-right wrap-anywhere
           </tr>
         </tbody>
       </table>
-      <DocumentTotals class="document-totals" :totals="totals" :tax-label="taxLabel" :total-label="receipt ? 'Invoice total' : 'Total'" id-prefix="preview-" />
+      <DocumentTotals class="document-totals" :totals="totals" :tax-label="taxLabel" :total-label="receipt || balanceCopy ? 'Invoice total' : 'Total'" :plain-total="!!balanceCopy" id-prefix="preview-" />
+      <section v-if="balanceCopy" aria-labelledby="payments-heading" class="mt-6 border-t border-line pt-4">
+        <h3 id="payments-heading" :class="partyLabel" class="print:break-after-avoid">Payments received</h3>
+        <table aria-labelledby="payments-heading" :class="documentTable">
+          <thead class="print:table-header-group"><tr class="print:break-inside-avoid"><th :class="headerCell">Payment date</th><th :class="headerCell">Receipt number</th><th :class="headerCell">Amount</th></tr></thead>
+          <tbody><tr v-for="payment in balanceCopy.payments" :key="payment.id" class="print:break-inside-avoid">
+            <td :class="cell">{{ payment.date }}</td><td :class="cell">{{ payment.number }}</td><td :class="cell">{{ money(payment.amount) }}</td>
+          </tr></tbody>
+        </table>
+        <dl class="payment-summary mt-3 grid gap-2.5 tabular-nums print:break-inside-avoid">
+          <div class="flex justify-between gap-2"><dt>Total paid:</dt><dd>{{ money(balanceCopy.paid) }}</dd></div>
+          <div class="flex justify-between gap-2 border-t border-line pt-2.5 text-copy font-bold">
+            <dt>{{ balanceCopy.outstanding < 0 ? 'Credit balance:' : balanceCopy.outstanding === 0 ? 'Paid in full:' : 'Balance due:' }}</dt>
+            <dd>{{ money(Math.abs(balanceCopy.outstanding)) }}</dd>
+          </div>
+        </dl>
+      </section>
       <section v-if="receipt" aria-labelledby="payment-summary-heading"
         class="payment-summary mt-6 border-t border-line pt-4 print:break-inside-avoid">
         <h3 id="payment-summary-heading" :class="partyLabel">Payment summary</h3>

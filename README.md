@@ -151,7 +151,13 @@ IndexedDB boundaries so Vue proxies are never persisted.
    content paginates with repeating table headings.
 4. For a saved invoice, manually enter a receipt number, payment date, positive
    amount received, and payment method, then **Record payment**. Select
-   **Preview receipt** in the receipt history, then **Print receipt**.
+   **View receipt** in the receipt history, then **Print receipt**.
+5. To request the unpaid portion, select **View current balance** beside
+   **Print invoice**, then **Print / Save PDF**. This copy keeps the saved
+   invoice number and due date and lists each recorded payment, the total paid,
+   and what remains due. It shows **Paid in full** or **Credit balance** when
+   nothing is owed. No new invoice is created. **Back to invoice** returns to
+   the standard invoice without payment history.
 
 Invoice numbers and receipt numbers are manually entered, trimmed, and unique
 within each type (case-sensitive). Internal immutable IDs associate receipts
