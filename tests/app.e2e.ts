@@ -33,6 +33,7 @@ async function createInvoice(page: Page, number = 'INV-1', memo = 'Merci de votr
   await page.locator('[name="dueDate"]').fill('2026-12-25');
   await page.locator('[name="from"]').fill('Atelier Érable\nMontréal, QC');
   await page.locator('[name="billTo"]').fill('Example Client\nToronto, ON');
+  await page.locator('#add-item').click();
   await page.getByRole('textbox', { name: 'Item description', exact: true }).fill('Design consultation');
   await page.getByRole('textbox', { name: 'Item quantity', exact: true }).fill('2.5');
   await page.getByRole('textbox', { name: 'Item price', exact: true }).fill('40');
@@ -146,6 +147,31 @@ test('requires acknowledgment of browser storage risks again after 24 hours', as
   await expect(warning).toBeVisible();
 });
 
+test('saves and reopens invoices without items or expenses', async ({ page }) => {
+  await openApp(page);
+  await page.locator('[name="number"]').fill('EMPTY-1');
+  await page.locator('[name="from"]').fill('Business');
+  await page.locator('[name="billTo"]').fill('Client');
+  const save = page.getByRole('button', { name: 'Save invoice', exact: true });
+  await save.click();
+  await expect(page.locator('#notice')).toHaveText('Invoice saved locally.');
+  await page.reload();
+  await page.locator('#history button').click();
+  await expect(page.locator('[data-item-row]')).toHaveCount(0);
+  await expect(page.locator('#preview-total')).toHaveText('$0.00');
+  await page.getByRole('button', { name: '+ Add expense' }).click();
+  await page.getByRole('textbox', { name: 'Expense description' }).fill('Parking');
+  await page.getByRole('textbox', { name: 'Expense subtotal' }).fill('10');
+  await save.click();
+  await expect(page.locator('#invoice-print')).toBeEnabled();
+  await page.getByRole('button', { name: 'Remove expense' }).click();
+  await save.click();
+  await page.reload();
+  await page.locator('#history button').click();
+  await expect(page.locator('#total')).toHaveText('$0.00');
+  await expect(page.locator('[data-item-row]')).toHaveCount(0);
+});
+
 test('Vue-bound rows, live totals, reverted edits, and failed-save draft retention', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -193,6 +219,7 @@ test('Vue-bound rows, live totals, reverted edits, and failed-save draft retenti
   await page.locator('[name="number"]').fill('INV-1');
   await page.locator('[name="from"]').fill('Another business');
   await page.locator('[name="billTo"]').fill('Another client');
+  await page.locator('#add-item').click();
   await rows.first().getByRole('textbox', { name: 'Item description', exact: true }).fill('Retained draft item');
   await rows.first().getByRole('textbox', { name: 'Item price', exact: true }).fill('42');
   await page.getByRole('button', { name: 'Save invoice', exact: true }).click();
@@ -606,6 +633,7 @@ test('backup merge/replace round trips, atomic conflicts, defaults, and responsi
   await page.locator('#new-invoice').click();
   await expect(page.locator('[name="from"]')).toHaveValue('Default business');
   await expect(page.locator('[name="taxRate"]')).toHaveValue('5');
+  await page.locator('#add-item').click();
   for (const width of [390, 700, 701, 1150, 1151, 1449, 1450]) {
     await page.setViewportSize({ width, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -726,6 +754,7 @@ test('settings apply the current business logo to all documents and let imports 
 
 test('tabs from the last remove button into a new regular line item', async ({ page }) => {
   await openApp(page);
+  await page.locator('#add-item').click();
   const rows = page.locator('[data-item-row]');
   const firstRemove = rows.first().getByRole('button', { name: 'Remove item' });
   await firstRemove.press('Shift+Tab');
@@ -734,8 +763,9 @@ test('tabs from the last remove button into a new regular line item', async ({ p
 
   await firstRemove.press('Tab');
   await expect(page.locator('[name="taxRate"]')).toBeFocused();
-  await expect(rows).toHaveCount(1);
+  await expect(rows).toHaveCount(0);
 
+  await page.locator('#add-item').click();
   await rows.first().getByRole('textbox', { name: 'Item description' }).fill('Free consultation');
   await firstRemove.press('Tab');
   await expect(rows).toHaveCount(2);
@@ -787,6 +817,7 @@ test('tabs to the tax rate when the invoice already has 500 rows', async ({ page
 
 test('allows only digits and one decimal point when typing a unit price', async ({ page }) => {
   await openApp(page);
+  await page.locator('#add-item').click();
   const price = page.getByRole('textbox', { name: 'Item price', exact: true });
   await price.press('ControlOrMeta+a');
   await price.pressSequentially('.9x-., 9');
@@ -800,6 +831,7 @@ test('allows only digits and one decimal point when typing a unit price', async 
 
 test('formats line-item amounts as CAD on blur and restores raw decimals for editing', async ({ page }) => {
   await openApp(page);
+  await page.locator('#add-item').click();
   await page.getByRole('button', { name: '+ Add expense', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Expense subtotal' })).toHaveValue('');
   await expect(page.getByRole('textbox', { name: 'Expense tax' })).toHaveValue('$0.00');

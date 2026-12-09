@@ -18,7 +18,6 @@ defineProps<{
 }>();
 const emit = defineEmits<{
   save: [];
-  error: [message: string];
 }>();
 const itemRows = useTemplateRef<HTMLDivElement>('itemRows');
 const invoiceForm = useTemplateRef<HTMLFormElement>('invoiceForm');
@@ -50,7 +49,7 @@ function tabFromRemove(event: KeyboardEvent, index: number): void {
   const item = items[index];
   if (item && item.kind !== 'expense' && !item.description.trim() && /^(?:0{1,12}|0{0,12}\.0{1,6})$/.test(item.price)) {
     event.preventDefault();
-    if (items.length > 1) items.pop();
+    items.pop();
     focusTaxRate();
     return;
   }
@@ -61,13 +60,6 @@ function tabFromRemove(event: KeyboardEvent, index: number): void {
 function focusTaxRate(): void {
   const input = invoiceForm.value?.elements.namedItem('taxRate');
   if (input instanceof HTMLInputElement) input.focus();
-}
-function removeItem(index: number): void {
-  if (draft.value.items.length <= 1) {
-    emit('error', 'An invoice must have at least one line item.');
-    return;
-  }
-  draft.value.items.splice(index, 1);
 }
 </script>
 
@@ -108,7 +100,7 @@ function removeItem(index: number): void {
               </template>
               <label class="block min-w-0 text-[.7rem] font-semibold">Line total<output class="block pt-[.9rem] text-[.82rem] wrap-anywhere" :title="preview.lines[index]?.error || undefined">{{ preview.lines[index]?.text }}</output></label>
               <UiButton compact class="mt-[21px]" data-remove :aria-label="item.kind === 'expense' ? 'Remove expense' : 'Remove item'"
-                @click="removeItem(index)" @keydown.tab="tabFromRemove($event, index)">x</UiButton>
+                @click="draft.items.splice(index, 1)" @keydown.tab="tabFromRemove($event, index)">x</UiButton>
             </div>
           </div>
         </div>

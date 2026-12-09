@@ -139,8 +139,9 @@ export function paymentCents(value: string): number {
 }
 
 export function calculate(items: LineItem[], taxRate: string): Totals {
-  if (!Array.isArray(items) || items.length < 1 || items.length > MAX_LINE_ITEMS) {
-    throw new Error(`An invoice needs between 1 and ${MAX_LINE_ITEMS} line items.`);
+  if (!Array.isArray(items)) throw new Error('Invoice items must be an array.');
+  if (items.length > MAX_LINE_ITEMS) {
+    throw new Error(`An invoice supports up to ${MAX_LINE_ITEMS} line items.`);
   }
   let itemSubtotal = 0;
   let expenseSubtotal = 0;
@@ -212,7 +213,7 @@ export function today(): string {
 export function newInvoice(defaults: Defaults): InvoiceFields {
   return {
     number: '', date: today(), dueDate: today(), from: defaults.from, billTo: '',
-    items: [{ description: '', quantity: '1', price: '0' }],
+    items: [],
     taxRate: defaults.taxRate, paymentMethod: defaults.paymentMethod, memo: defaults.memo,
   };
 }

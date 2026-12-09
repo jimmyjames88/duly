@@ -137,7 +137,8 @@ IndexedDB boundaries so Vue proxies are never persisted.
 ## Invoices and receipts
 
 1. Enter an invoice number, dates, multiline From/Bill to details, and line
-   items. Use **Add expense** to enter a description, subtotal, and the actual
+   items as needed. You can save an invoice with no items or expenses; its
+   total is $0.00 until you add charges. Use **Add expense** to enter a description, subtotal, and the actual
    expense tax (enter `0` if none); the row total is calculated for you. The
    invoice tax rate applies only to regular items. Unit prices and expense
    amounts display as CAD when you leave the field and in previews and printouts.

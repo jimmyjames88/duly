@@ -480,7 +480,7 @@ onUnmounted(() => {
           <InvoiceEditor v-model="draft" :title="selected ? `Invoice ${selected.number}` : 'New invoice'"
             :disabled="disabled"
             :has-receipts="!!selectedReceipts.length" :status="saveStatus" :preview="preview"
-            @save="saveInvoice" @error="showError" />
+            @save="saveInvoice" />
           <section id="receipt-section" class="mt-[22px] rounded-xl border border-line bg-white p-6 [@media_screen_and_(max-width:700px)]:px-3.5 [@media_screen_and_(max-width:700px)]:py-[18px]" aria-labelledby="receipts-title" :hidden="!selected">
             <PanelHeading heading-id="receipts-title" title="Payments &amp; receipts" badge-id="balance-badge" :badge="balanceBadge" />
             <p class="mb-4 text-copy leading-normal text-muted">Record payments manually. Overpayments appear as credit. Save invoice changes before recording a payment.</p>
